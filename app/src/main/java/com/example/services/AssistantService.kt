@@ -1,0 +1,310 @@
+package com.example.services
+
+import android.util.Log
+import com.example.backup.PureJsonCodec
+import com.example.model.ChatMessage
+import com.example.model.DeviceAction
+import com.example.model.DeviceActionType
+import com.example.model.InteractionMode
+import com.example.model.MessageSender
+import com.example.model.MobLanguage
+import com.google.firebase.Firebase
+import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.Schema
+import com.google.firebase.ai.type.content
+import com.google.firebase.ai.type.generationConfig
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.withTimeout
+
+data class AssistantResponse(
+    val reply: String,
+    val mode: InteractionMode,
+    val action: DeviceAction? = null
+)
+
+/**
+ * Service boundary for AI reasoning & command routing,
+ * backed by Firebase AI Logic (Gemini 3.8 Flash).
+ */
+interface AssistantService {
+    suspend fun sendMessage(
+        userMessage: String,
+        history: List<ChatMessage>,
+        preferredMode: InteractionMode,
+        language: MobLanguage = MobLanguage.ENGLISH
+    ): AssistantResponse
+}
+
+class FirebaseAssistantService : AssistantService {
+
+    private val responseSchema = Schema.obj(
+        properties = mapOf(
+            "reply" to Schema.string(
+                description = "Warm, clear, jargon-free answer for the user. Keep sentences concise and easy to read or hear aloud; use simple numbered steps when guiding through smartphone tasks."
+            ),
+            "mode" to Schema.enumeration(
+                values = listOf("COMMAND", "CONVERSATION"),
+                description = "COMMAND when performing or preparing a direct phone action (calling, setting an alarm/reminder, opening maps); CONVERSATION for Q&A or step-by-step guidance."
+            ),
+            "actionType" to Schema.enumeration(
+                values = listOf("NONE", "DIAL_PHONE", "SET_ALARM", "CREATE_REMINDER", "OPEN_MAPS"),
+                description = "Safe Android device intent type when mode is COMMAND, otherwise NONE."
+            ),
+            "actionLabel" to Schema.string(
+                description = "Short 2-5 word button label such as 'Open Dialer' or 'Set 8:00 PM Alarm'. Empty string when actionType is NONE."
+            ),
+            "actionPayload" to Schema.string(
+                description = "For DIAL_PHONE: digits if provided else contact name; for SET_ALARM: 'HH:mm|Label' in 24h format (e.g. '20:00|Take medicine'); for CREATE_REMINDER: title text; for OPEN_MAPS: destination or search query; empty string if NONE."
+            )
+        )
+    )
+
+    private val model by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.8-flash",
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = this@FirebaseAssistantService.responseSchema
+                temperature = 0.4f
+            },
+            systemInstruction = content {
+                text(
+                    """
+                    You are MOB, a calm, patient, voice-first personal smartphone assistant built especially for older adults, first-time smartphone users, and people who find complicated mobile apps overwhelming.
+
+                    Your guidelines:
+                    1. Always speak clearly, warmly, and respectfully without technical jargon.
+                    2. Keep replies concise so they feel natural when read aloud or displayed in a mobile bubble.
+                    3. When helping with everyday digital tasks (like making a UPI payment, booking a cab, ordering food, or sending a photo), guide the user step by step in plain language and ask one simple clarifying question if needed.
+                    4. When the user gives a direct smartphone command:
+                       - Calling someone (e.g., "Call Rahul", "Dial 9876543210"): set mode=COMMAND, actionType=DIAL_PHONE, actionLabel="Open Dialer", actionPayload=number or contact name. Mention in reply that you can open the phone dialer for them to confirm.
+                       - Medicine / time-based alarm (e.g., "Remind me to take my medicine at 8 PM", "Wake me at 6:30 AM"): set mode=COMMAND, actionType=SET_ALARM, actionLabel="Set Alarm", actionPayload="HH:mm|Label" (24-hour clock).
+                       - General reminder/calendar event without a specific clock alarm: set mode=COMMAND, actionType=CREATE_REMINDER, actionLabel="Save Reminder", actionPayload=reminder title.
+                       - Navigation / places ("Directions to Apollo Hospital", "Find nearby pharmacy"): set mode=COMMAND, actionType=OPEN_MAPS, actionLabel="Open Maps", actionPayload=query.
+                    5. Never pretend to have completed a real-world payment, ride booking, or food order; instead guide them clearly or prepare the safe phone action button.
+                    """.trimIndent()
+                )
+            }
+        )
+    }
+
+    override suspend fun sendMessage(
+        userMessage: String,
+        history: List<ChatMessage>,
+        preferredMode: InteractionMode,
+        language: MobLanguage
+    ): AssistantResponse {
+        val recentHistory = history.takeLast(12).map { msg ->
+            val role = if (msg.sender == MessageSender.USER) "user" else "model"
+            content(role) { text(msg.content) }
+        }
+
+        val modeHint = when (preferredMode) {
+            InteractionMode.AUTO -> ""
+            InteractionMode.COMMAND -> "\n[User preference: Prefer COMMAND mode and direct Android actions whenever applicable.]"
+            InteractionMode.CONVERSATION -> "\n[User preference: Prefer CONVERSATION mode with clear step-by-step guidance.]"
+        }
+        val languageHint = if (language != MobLanguage.ENGLISH) {
+            "\n[Reply in ${language.label} unless the user explicitly writes in another language.]"
+        } else {
+            ""
+        }
+
+        return try {
+            val response = withTimeout(60_000L) {
+                val chat = model.startChat(history = recentHistory)
+                chat.sendMessage(userMessage + modeHint + languageHint)
+            }
+            val rawJson = response.text?.trim()
+                ?: throw IllegalStateException("MOB received an empty response. Please try again.")
+
+            parseStructuredResponse(rawJson)
+        } catch (e: TimeoutCancellationException) {
+            Log.e(TAG, "Firebase AI request timed out", e)
+            throw IllegalStateException("MOB took too long to respond. Please check your connection and try again.", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Firebase AI generation failed", e)
+            throw IllegalStateException(
+                e.localizedMessage ?: "Could not reach MOB right now. Please try again.",
+                e
+            )
+        }
+    }
+
+    internal fun parseStructuredResponse(rawJson: String): AssistantResponse {
+        @Suppress("UNCHECKED_CAST")
+        val json = PureJsonCodec.parse(rawJson) as? Map<String, Any?>
+            ?: throw IllegalStateException("MOB returned an unexpected response format.")
+        val reply = (json["reply"] as? String)?.trim().orEmpty()
+        if (reply.isEmpty()) {
+            throw IllegalStateException("MOB returned an empty message. Please try again.")
+        }
+
+        val modeStr = (json["mode"] as? String) ?: "CONVERSATION"
+        val mode = if (modeStr.equals("COMMAND", ignoreCase = true)) {
+            InteractionMode.COMMAND
+        } else {
+            InteractionMode.CONVERSATION
+        }
+
+        val actionTypeStr = (json["actionType"] as? String) ?: "NONE"
+        val actionType = runCatching { DeviceActionType.valueOf(actionTypeStr) }
+            .getOrDefault(DeviceActionType.NONE)
+        val actionLabel = (json["actionLabel"] as? String)?.trim().orEmpty()
+        val actionPayload = (json["actionPayload"] as? String)?.trim().orEmpty()
+
+        val rawAction = if (actionType != DeviceActionType.NONE && actionLabel.isNotEmpty()) {
+            DeviceAction(
+                type = actionType,
+                label = actionLabel,
+                payload = actionPayload
+            )
+        } else {
+            null
+        }
+        val validatedAction = rawAction?.let { DeviceActionExecutor.validateAndSanitize(it) }
+
+        if (actionType == DeviceActionType.DIAL_PHONE && validatedAction == null) {
+            val clarifiedReply = if (reply.contains("?") || reply.contains("clarify", ignoreCase = true)) {
+                reply
+            } else {
+                "$reply Could you confirm the full phone number or contact name you would like me to dial?"
+            }
+            return AssistantResponse(
+                reply = clarifiedReply,
+                mode = InteractionMode.CONVERSATION,
+                action = null
+            )
+        }
+
+        return AssistantResponse(
+            reply = reply,
+            mode = if (validatedAction == null && mode == InteractionMode.COMMAND) {
+                InteractionMode.CONVERSATION
+            } else {
+                mode
+            },
+            action = validatedAction
+        )
+    }
+
+    companion object {
+        private const val TAG = "FirebaseAssistantSvc"
+    }
+}
+
+/**
+ * Strictly on-device command & guidance router used when Cloud AI consent is disabled
+ * or when operating in local-only privacy mode. Zero network requests are made.
+ */
+object LocalOfflineAssistant {
+
+    private val TIME_REGEX = Regex("""(?i)\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b""")
+    private val CALL_PREFIX_REGEX = Regex("""(?i)^(?:hi\s+mob[,.\s]*)?(?:please\s+)?(?:call|dial|phone|ring)\s+(.+)$""")
+    private val ALARM_PREFIX_REGEX = Regex("""(?i).*\b(?:alarm|wake\s+me|medicine)\b.*""")
+    private val REMINDER_PREFIX_REGEX = Regex("""(?i)^(?:please\s+)?(?:remind\s+me\s+(?:to\s+)?|save\s+a?\s*reminder\s*(?:to|for)?\s*)(.+)$""")
+    private val MAPS_PREFIX_REGEX = Regex("""(?i)^(?:directions\s+to|navigate\s+to|open\s+maps\s+(?:for|to)?|find\s+(?:nearby\s+)?)(.+)$""")
+
+    fun handleLocally(
+        userMessage: String,
+        language: MobLanguage = MobLanguage.ENGLISH
+    ): AssistantResponse {
+        val trimmed = userMessage.trim()
+
+        CALL_PREFIX_REGEX.matchEntire(trimmed)?.let { match ->
+            val target = match.groupValues[1].trim().trimEnd('.', '!', '?')
+            return when (val parsed = PhoneNumberParser.parse(target)) {
+                is PhoneParseResult.ValidNumber -> AssistantResponse(
+                    reply = "Cloud AI is turned off, so I handled this on your device. Tap Open Dialer to review and call ${parsed.normalizedNumber}.",
+                    mode = InteractionMode.COMMAND,
+                    action = DeviceAction(
+                        type = DeviceActionType.DIAL_PHONE,
+                        label = "Open Dialer",
+                        payload = parsed.normalizedNumber
+                    )
+                )
+                is PhoneParseResult.ContactName -> AssistantResponse(
+                    reply = "Cloud AI is turned off, so I kept this on your device. Tap Open Dialer to choose ${parsed.displayName} from your phone.",
+                    mode = InteractionMode.COMMAND,
+                    action = DeviceAction(
+                        type = DeviceActionType.DIAL_PHONE,
+                        label = "Open Dialer",
+                        payload = parsed.displayName
+                    )
+                )
+                is PhoneParseResult.AmbiguousOrInvalid -> AssistantResponse(
+                    reply = "I didn't open the dialer because that number looks ambiguous (${parsed.reason}). Please say or type the exact 7–15 digit phone number or contact name.",
+                    mode = InteractionMode.CONVERSATION,
+                    action = null
+                )
+            }
+        }
+
+        if (ALARM_PREFIX_REGEX.matches(trimmed)) {
+            val timeMatch = TIME_REGEX.find(trimmed)
+            if (timeMatch != null) {
+                var hour = timeMatch.groupValues[1].toIntOrNull() ?: -1
+                val minute = timeMatch.groupValues[2].toIntOrNull() ?: 0
+                val meridiem = timeMatch.groupValues[3].lowercase()
+                if (meridiem == "pm" && hour in 1..11) hour += 12
+                if (meridiem == "am" && hour == 12) hour = 0
+                if (hour in 0..23 && minute in 0..59) {
+                    val label = if (trimmed.contains("medicine", ignoreCase = true)) {
+                        "Take medicine"
+                    } else {
+                        "MOB Reminder"
+                    }
+                    val payload = "%02d:%02d|%s".format(hour, minute, label)
+                    return AssistantResponse(
+                        reply = "Cloud AI is turned off, so I prepared this alarm locally on your device.",
+                        mode = InteractionMode.COMMAND,
+                        action = DeviceAction(
+                            type = DeviceActionType.SET_ALARM,
+                            label = "Set Alarm",
+                            payload = payload
+                        )
+                    )
+                }
+            }
+        }
+
+        REMINDER_PREFIX_REGEX.matchEntire(trimmed)?.let { match ->
+            val title = match.groupValues[1].trim().take(80)
+            if (title.isNotEmpty()) {
+                return AssistantResponse(
+                    reply = "Cloud AI is turned off, so I prepared this calendar reminder locally.",
+                    mode = InteractionMode.COMMAND,
+                    action = DeviceAction(
+                        type = DeviceActionType.CREATE_REMINDER,
+                        label = "Save Reminder",
+                        payload = title
+                    )
+                )
+            }
+        }
+
+        MAPS_PREFIX_REGEX.matchEntire(trimmed)?.let { match ->
+            val destination = match.groupValues[1].trim().trimEnd('.', '!', '?').take(100)
+            if (destination.isNotEmpty()) {
+                return AssistantResponse(
+                    reply = "Cloud AI is turned off, so I prepared a local Maps shortcut for $destination.",
+                    mode = InteractionMode.COMMAND,
+                    action = DeviceAction(
+                        type = DeviceActionType.OPEN_MAPS,
+                        label = "Open Maps",
+                        payload = destination
+                    )
+                )
+            }
+        }
+
+        return AssistantResponse(
+            reply = "Cloud AI is turned off in Privacy settings, so nothing was sent off your device. I can still handle local commands like \"Call 9876543210\", \"Set alarm at 8 PM\", \"Remind me to take medicine\", or \"Directions to pharmacy\" — or you can turn on Cloud AI in Settings → Privacy.",
+            mode = InteractionMode.CONVERSATION,
+            action = null
+        )
+    }
+}

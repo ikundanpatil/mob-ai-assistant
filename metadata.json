@@ -1,0 +1,6 @@
+{
+  "name": "MOB",
+  "description": "AI-powered, voice-first personal assistant helping users interact naturally with smartphones via voice and conversation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

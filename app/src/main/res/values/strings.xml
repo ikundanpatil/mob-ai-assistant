@@ -1,0 +1,279 @@
+<resources>
+    <string name="app_name">MOB</string>
+
+    <!-- Content descriptions & navigation -->
+    <string name="cd_mob_logo">MOB home logo</string>
+    <string name="cd_mob_orb">MOB voice assistant orb</string>
+    <string name="cd_settings_button">Open settings</string>
+    <string name="cd_close_settings">Close settings</string>
+    <string name="cd_mic_button">Start or stop voice input</string>
+    <string name="cd_submit_button">Send message to MOB</string>
+    <string name="cd_cancel_button">Cancel current action</string>
+    <string name="cd_mob_avatar">MOB assistant avatar</string>
+    <string name="cd_speak_message">Repeat message aloud</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_conversation">Conversation</string>
+    <string name="nav_history">History</string>
+
+    <!-- Interaction & voice modes -->
+    <string name="mode_auto_label">Auto</string>
+    <string name="mode_auto_subtitle">Automatically switches between Commands &amp; Conversation</string>
+    <string name="mode_command_label">Command</string>
+    <string name="mode_command_subtitle">Prioritizes direct phone actions like calls and alarms</string>
+    <string name="mode_conversation_label">Conversation</string>
+    <string name="mode_conversation_subtitle">Calm step-by-step guidance and natural Q&amp;A</string>
+
+    <string name="stt_auto_label">ElevenLabs + Android Fallback</string>
+    <string name="stt_auto_desc">Uses ElevenLabs real-time STT via Voice Gateway when configured; falls back automatically to Android SpeechRecognizer</string>
+    <string name="stt_native_label">Android SpeechRecognizer</string>
+    <string name="stt_native_desc">Uses on-device Android speech recognition directly</string>
+
+    <string name="tts_elevenlabs_label">ElevenLabs (Evaluation)</string>
+    <string name="tts_elevenlabs_desc">Streams neural voice from Voice Gateway when configured; falls back to Android TextToSpeech</string>
+    <string name="tts_fish_label">Fish Audio (Evaluation)</string>
+    <string name="tts_fish_desc">Evaluates Fish Audio synthesis from Voice Gateway when configured; falls back to Android TextToSpeech</string>
+    <string name="tts_native_label">Android TextToSpeech</string>
+    <string name="tts_native_desc">Uses native device voice synthesis</string>
+
+    <string name="rate_slow">Slow</string>
+    <string name="rate_normal">Normal</string>
+    <string name="rate_crisp">Crisp</string>
+
+    <string name="lang_english">English</string>
+    <string name="lang_english_in">English (India)</string>
+    <string name="lang_hindi">Hindi</string>
+    <string name="lang_marathi">Marathi</string>
+    <string name="lang_tamil">Tamil</string>
+
+    <string name="scale_standard">Standard</string>
+    <string name="scale_large">Large</string>
+    <string name="scale_extra_large">Extra Large</string>
+
+    <string name="history_group_today">Today</string>
+    <string name="history_group_yesterday">Yesterday</string>
+    <string name="history_group_week">Earlier This Week</string>
+    <string name="history_group_older">Older</string>
+
+    <!-- Home screen -->
+    <string name="greeting_morning">Good morning</string>
+    <string name="greeting_afternoon">Good afternoon</string>
+    <string name="greeting_evening">Good evening</string>
+    <string name="greeting_named">%1$s, %2$s</string>
+    <string name="mode_chip_format">%1$s mode</string>
+    <string name="ask_mob_placeholder">Ask MOB</string>
+    <string name="home_subtitle">Your calm, voice-first companion for everyday smartphone tasks.</string>
+    <string name="home_suggested_heading">Try asking MOB</string>
+    <string name="ephemeral_session_badge">Temporary session</string>
+    <string name="ephemeral_conversation_note">Temporary chat — local history saving is turned off in Privacy settings.</string>
+
+    <!-- Listening, thinking & speaking states -->
+    <string name="listening_title">Listening…</string>
+    <string name="listening_input_placeholder">Listening…</string>
+    <string name="listening_subtitle">I\u2019m listening. Speak naturally.</string>
+    <string name="listening_waiting_hint">Say something like \u201cCall Rahul\u201d or \u201cHow do I pay with UPI?\u201d</string>
+    <string name="thinking_title">Understanding your\nrequest…</string>
+    <string name="thinking_subtitle">Give me a moment.</string>
+    <string name="speaking_status_title">MOB is speaking</string>
+    <string name="stop_action">Stop</string>
+    <string name="repeat_action">Repeat</string>
+
+    <!-- Conversation & History -->
+    <string name="menu_new_conversation">New Conversation</string>
+    <string name="new_chat_short">New Chat</string>
+    <string name="history_screen_title">History</string>
+    <string name="history_search_placeholder">Search conversations</string>
+    <string name="clear_search_cd">Clear search</string>
+    <string name="delete_conversation_cd">Delete conversation</string>
+    <string name="history_saving_disabled_note">Local history saving is turned off in Privacy settings. Past chats remain listed, while new chats stay temporary.</string>
+    <string name="history_empty">No saved conversations yet. Ask MOB anything to begin.</string>
+    <string name="history_search_empty">No saved conversations matching \u201c%1$s\u201d.</string>
+    <string name="conversation_empty_title">Ready when you are</string>
+    <string name="conversation_empty_subtitle">Tap the microphone or type a message below to start talking with MOB.</string>
+    <string name="back_to_home_action">Go to Home</string>
+
+    <!-- Errors & action confirmations -->
+    <string name="mic_permission_needed">Microphone permission is needed to listen to your voice. You can also type below.</string>
+    <string name="speech_unavailable">On-device speech recognition is not available on this device. Please type your request below.</string>
+    <string name="retry_action">Try Again</string>
+    <string name="dismiss_action">Dismiss</string>
+    <string name="cancel_action">Cancel</string>
+    <string name="delete_action">Delete</string>
+    <string name="clear_all_action">Clear All</string>
+    <string name="confirm_action_title">Confirm action</string>
+    <string name="confirm_action_body">Do you want MOB to open \u201c%1$s\u201d?</string>
+    <string name="delete_conversation_title">Delete conversation?</string>
+    <string name="delete_conversation_body">Remove \u201c%1$s\u201d from this device? This cannot be undone.</string>
+    <string name="clear_all_history_title">Clear all local history?</string>
+    <string name="clear_all_history_body">Permanently remove all %1$d saved conversations from this device?</string>
+    <string name="open_action_fallback">Could not find an app to complete that action.</string>
+
+    <!-- Settings sections -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_section_profile">Profile</string>
+    <string name="settings_name_label">Your name (optional)</string>
+    <string name="settings_name_desc">Used only for your personal greeting on the Home screen.</string>
+    <string name="settings_name_placeholder">e.g. Asha</string>
+    <string name="settings_account_title">MOB Account (Optional)</string>
+    <string name="settings_account_signed_out_desc">MOB works without signing in using its default voice. Sign in with Google to enable personalized voice features when available.</string>
+    <string name="settings_account_signed_in_label">Signed in with Google</string>
+    <string name="settings_account_uid_format">Account ID: %1$s</string>
+    <string name="settings_account_sign_in_btn">Sign in with Google</string>
+    <string name="settings_account_sign_out_btn">Sign out</string>
+    <string name="settings_account_config_missing">Google Sign-In requires Firebase Auth setup and an updated google-services.json before signing in.</string>
+
+    <string name="settings_section_voice">Voice</string>
+    <string name="settings_mode_label">Interaction Mode</string>
+    <string name="settings_tts_label">Read Responses Aloud</string>
+    <string name="settings_tts_desc">Speak MOB replies clearly using voice output</string>
+    <string name="settings_speaking_pace_label">Speaking Pace</string>
+    <string name="settings_stt_engine_label">Speech-to-Text Engine</string>
+    <string name="settings_tts_engine_label">Voice Output Evaluation</string>
+    <string name="settings_gateway_url_label">HTTPS Voice Gateway URL</string>
+    <string name="settings_gateway_url_desc">Optional HTTPS gateway for short-lived ElevenLabs STT tokens, ElevenLabs voice catalog &amp; personal voices, and ElevenLabs / Fish Audio TTS. Protected requests include your signed-in Firebase ID token and App Check attestation (X-Firebase-AppCheck); native Android voice runs automatically when empty, offline, or Voice Provider consent is off.</string>
+    <string name="settings_gateway_url_placeholder">https://voice-gateway.example.com</string>
+    <string name="settings_gateway_https_valid">HTTPS enforced. Sends X-Firebase-AppCheck and signed-in Firebase ID token when Voice Provider consent is on.</string>
+    <string name="settings_gateway_https_invalid">Please enter an https:// URL (HTTP is blocked in release builds).</string>
+
+    <string name="settings_personal_voice_title">Personal ElevenLabs Voice</string>
+    <string name="settings_personal_voice_signed_out_desc">MOB is using its default voice. Sign in with Google in Profile above to browse, preview, and select an ElevenLabs voice for your account.</string>
+    <string name="settings_personal_voice_using_default">Using MOB\u2019s default voice for spoken replies.</string>
+    <string name="settings_personal_voice_active_format">Selected personal voice: %1$s</string>
+    <string name="settings_personal_voice_reset_btn">Use Default Voice</string>
+    <string name="settings_personal_voice_consent_needed">Turn on Cloud Voice Providers in Privacy &amp; Data below to load or preview ElevenLabs voices.</string>
+    <string name="settings_personal_voice_gateway_needed">Enter your HTTPS Voice Gateway URL above to load ElevenLabs voices.</string>
+    <string name="settings_personal_voice_load_btn">Load Voices</string>
+    <string name="settings_personal_voice_refresh_btn">Refresh Voices</string>
+    <string name="settings_personal_voice_empty">No ElevenLabs voices were returned by your Voice Gateway.</string>
+    <string name="settings_personal_voice_preview_btn">Preview</string>
+    <string name="settings_personal_voice_stop_preview_btn">Stop</string>
+    <string name="settings_personal_voice_select_btn">Select</string>
+    <string name="settings_personal_voice_selected_btn">Selected</string>
+    <string name="settings_personal_voice_cloning_btn">Interact with New Voices &amp; Cloning</string>
+    <string name="settings_personal_voice_custom_badge">Custom</string>
+    <string name="settings_personal_voice_delete_btn">Delete</string>
+    <string name="cd_preview_voice">Preview voice %1$s</string>
+    <string name="cd_stop_preview_voice">Stop preview for %1$s</string>
+    <string name="cd_delete_custom_voice">Delete custom voice %1$s</string>
+
+    <string name="voice_clone_title">Interact with New Voices &amp; Cloning</string>
+    <string name="voice_clone_subtitle">Create a personal ElevenLabs voice clone tied to your signed-in MOB account.</string>
+    <string name="voice_clone_cloud_disclosure_title">Cloud Processing Disclosure</string>
+    <string name="voice_clone_cloud_disclosure_body">Your audio sample is securely transmitted over HTTPS through your Voice Gateway to ElevenLabs for cloud voice cloning. Temporary local recordings on your device are deleted automatically once upload finishes or if you cancel.</string>
+    <string name="voice_clone_name_label">Voice name</string>
+    <string name="voice_clone_name_placeholder">e.g. Warm Studio Voice</string>
+    <string name="voice_clone_desc_label">Description (optional)</string>
+    <string name="voice_clone_desc_placeholder">e.g. Calm conversational tone</string>
+    <string name="voice_clone_sample_heading">Voice Sample (MP3, WAV, M4A, OGG, FLAC · max 10 MB)</string>
+    <string name="voice_clone_record_btn">Record Sample</string>
+    <string name="voice_clone_stop_record_btn">Stop Recording (%1$s)</string>
+    <string name="voice_clone_cancel_record_btn">Cancel</string>
+    <string name="voice_clone_pick_file_btn">Choose Audio File</string>
+    <string name="voice_clone_discard_sample_btn">Remove</string>
+    <string name="voice_clone_consent_checkbox">I confirm that the speaker has explicitly consented to creating and using this ElevenLabs voice clone.</string>
+    <string name="voice_clone_create_btn">Create Custom Voice</string>
+    <string name="voice_clone_uploading_btn">Creating Voice…</string>
+    <string name="voice_clone_delete_dialog_title">Delete custom voice?</string>
+    <string name="voice_clone_delete_dialog_body">Delete \u201c%1$s\u201d from your account? MOB will request deletion from ElevenLabs via your Voice Gateway and clear its local profile, selection, and cached audio from this device.</string>
+
+    <string name="settings_section_language">Language</string>
+    <string name="settings_language_desc">Preferred speech and reply language</string>
+
+    <string name="settings_section_notifications">Notifications</string>
+    <string name="settings_reminder_alerts_label">Reminder alerts</string>
+    <string name="settings_reminder_alerts_desc">Allow MOB to prepare reminder notifications when granted by Android.</string>
+
+    <string name="settings_section_permissions">Permissions</string>
+    <string name="settings_perm_mic_title">Microphone (Voice Input)</string>
+    <string name="settings_perm_notif_title">Notifications</string>
+    <string name="settings_perm_granted">Granted</string>
+    <string name="settings_perm_not_granted">Not granted</string>
+    <string name="settings_perm_open_settings">Settings</string>
+    <string name="settings_perm_allow">Allow</string>
+
+    <string name="settings_section_appearance">Appearance</string>
+    <string name="settings_appearance_title">Minimal Dark · Lavender &amp; Violet</string>
+    <string name="settings_appearance_desc">Pure black canvas with Sora headings and Inter body text.</string>
+
+    <string name="settings_section_accessibility">Accessibility</string>
+    <string name="settings_text_size_label">Text Size</string>
+    <string name="settings_text_size_desc">Applies once over your Android system font scale with no artificial cap.</string>
+    <string name="settings_high_contrast_label">High-contrast borders</string>
+    <string name="settings_high_contrast_desc">Strengthen outlines around cards, bubbles, and buttons.</string>
+    <string name="settings_haptics_label">Haptic feedback</string>
+    <string name="settings_haptics_desc">Gentle vibration when starting voice input or navigating.</string>
+
+    <!-- Privacy, Encryption, Cloud Consent & Google Drive Backup -->
+    <string name="settings_section_privacy">Privacy &amp; Data</string>
+    <string name="privacy_local_data_title">Local Data Protection</string>
+    <string name="privacy_local_status_active">On-device storage encrypted with AES-256-GCM (Android Keystore).</string>
+    <string name="privacy_local_status_invalidated">Device Keystore key was invalidated by system security changes; existing encrypted rows remain untouched.</string>
+    <string name="privacy_local_status_unavailable">On-device encryption key unavailable on this environment.</string>
+    <string name="privacy_save_history_label">Save conversation history locally</string>
+    <string name="privacy_save_history_on">Saved privately on this device (%1$d chats). Turn off to keep new chats temporary.</string>
+    <string name="privacy_save_history_off">Paused — new chats stay in temporary memory and disappear when cleared or closed.</string>
+
+    <string name="privacy_cloud_ai_label">Cloud AI Assistant (Firebase AI Logic)</string>
+    <string name="privacy_cloud_ai_desc">When on, MOB sends your typed or spoken prompt and recent conversation context to Firebase AI Logic for reasoning. When off, MOB handles supported commands offline on-device with zero cloud requests.</string>
+    <string name="privacy_cloud_voice_label">Cloud Voice Providers (Voice Gateway)</string>
+    <string name="privacy_cloud_voice_desc">Opt-in consent to send live microphone audio or response text to your configured HTTPS Voice Gateway (ElevenLabs / Fish Audio). Off by default — Android on-device STT/TTS runs locally when off.</string>
+    <string name="privacy_voice_disclosure_title">Audio &amp; Cloud Provider Disclosure</string>
+    <string name="privacy_voice_disclosure_body">Raw microphone recordings are never written to local storage by MOB. When using optional cloud voice providers through a Voice Gateway, provider retention depends on your configured account plan (ElevenLabs Zero Retention Mode is an Enterprise capability, and Fish Audio free/standard tiers may retain inputs).</string>
+    <string name="privacy_clear_history_btn">Clear All Local History (%1$d)</string>
+
+    <string name="settings_section_backup">Encrypted Google Drive Backup</string>
+    <string name="backup_drive_connected_title">Google Drive Connected</string>
+    <string name="backup_drive_disconnected_title">Google Drive Not Connected</string>
+    <string name="backup_drive_scope_desc">Uses only MOB\u2019s hidden appDataFolder space (https://www.googleapis.com/auth/drive.appdata). MOB cannot view or edit any other Drive files. MOB remains fully usable without connecting Google Drive.</string>
+    <string name="backup_connect_drive_btn">Connect Google Drive</string>
+    <string name="backup_refresh_drive_btn">Refresh Status</string>
+
+    <string name="backup_recovery_title">Encryption &amp; Recovery</string>
+    <string name="backup_recovery_configured">Client-side AES-256-GCM encryption + recovery passphrase set. Keys and passphrases are never uploaded to Google Drive.</string>
+    <string name="backup_recovery_missing">Set a recovery passphrase (min. 8 characters) before backing up. If forgotten, MOB cannot decrypt your cloud backup.</string>
+    <string name="backup_recovery_set_btn">Set Recovery Passphrase</string>
+    <string name="backup_recovery_change_btn">Update Recovery Passphrase</string>
+    <string name="backup_recovery_dialog_title">Set Recovery Passphrase</string>
+    <string name="backup_recovery_dialog_desc">This passphrase unlocks your encrypted backups if you switch or reset your phone. Store it safely — MOB never uploads it and cannot recover lost passphrases.</string>
+    <string name="backup_recovery_input_label">Recovery passphrase (8+ characters)</string>
+    <string name="backup_recovery_confirm_label">Confirm passphrase</string>
+    <string name="backup_recovery_mismatch">Passphrases must match and be at least 8 characters.</string>
+    <string name="backup_recovery_save_action">Save Passphrase</string>
+
+    <string name="backup_storage_title">Storage Usage</string>
+    <string name="backup_estimated_size">Estimated next backup size: %1$s</string>
+    <string name="backup_drive_quota_bounded">Google Drive used: %1$s of %2$s (%3$s free)</string>
+    <string name="backup_drive_quota_unlimited">Google Drive used: %1$s (Unlimited storage plan)</string>
+    <string name="backup_drive_quota_unknown">Connect Google Drive to view account storage quota.</string>
+
+    <string name="backup_actions_title">Backup &amp; Restore</string>
+    <string name="backup_last_status_some">Last backup: %1$s (%2$s)</string>
+    <string name="backup_last_status_none">No encrypted cloud backup uploaded yet.</string>
+    <string name="backup_now_btn">Back Up Now</string>
+    <string name="backup_auto_toggle_title">Automatic daily encrypted backup</string>
+    <string name="backup_auto_toggle_desc">Optional background backup once per day on connected networks when recovery is configured.</string>
+    <string name="backup_history_heading">Saved Cloud Backups</string>
+    <string name="backup_history_empty">No encrypted MOB backups found in Google Drive appDataFolder.</string>
+    <string name="backup_restore_btn">Restore</string>
+    <string name="backup_delete_one_cd">Delete this cloud backup</string>
+
+    <string name="backup_unlock_dialog_title">Unlock Encrypted Backup</string>
+    <string name="backup_unlock_dialog_desc">Enter your recovery passphrase to decrypt and verify this backup before restoring.</string>
+    <string name="backup_unlock_action">Verify Backup</string>
+
+    <string name="backup_restore_preview_title">Review Backup Restore</string>
+    <string name="backup_restore_preview_body">Verified backup contains %1$d conversations and %2$d messages. %3$d existing local conversations share matching IDs.</string>
+    <string name="backup_restore_merge_btn">Merge (Keep Local)</string>
+    <string name="backup_restore_replace_btn">Replace Local Data</string>
+
+    <string name="backup_disconnect_btn">Disconnect Drive</string>
+    <string name="backup_disconnect_delete_btn">Disconnect &amp; Delete Cloud Backups</string>
+    <string name="backup_disconnect_dialog_title">Disconnect Google Drive?</string>
+    <string name="backup_disconnect_keep_body">Disconnect Google Drive access on this device. Your local conversations stay on your phone, and existing encrypted Drive backups remain untouched.</string>
+    <string name="backup_disconnect_delete_body">Permanently delete all encrypted MOB backups from Google Drive appDataFolder and disconnect Drive access. Your local conversations stay safe on this device.</string>
+    <string name="backup_disconnect_confirm">Disconnect</string>
+    <string name="backup_disconnect_delete_confirm">Delete &amp; Disconnect</string>
+
+    <string name="settings_section_about">About MOB</string>
+    <string name="settings_about_version">MOB Personal Assistant · Version %1$s</string>
+    <string name="settings_about_desc">Designed as a calm, voice-first Android companion for everyday tasks, step-by-step guidance, and clear spoken responses.</string>
+</resources>
