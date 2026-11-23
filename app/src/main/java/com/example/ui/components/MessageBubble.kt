@@ -1,10 +1,9 @@
 package com.example.ui.components
 
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -13,7 +12,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.EventNote
@@ -33,9 +31,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.example.R
@@ -43,11 +40,10 @@ import com.example.model.ChatMessage
 import com.example.model.DeviceAction
 import com.example.model.DeviceActionType
 import com.example.model.MessageSender
-import com.example.ui.theme.MobAccentLavender
-import com.example.ui.theme.MobAccentViolet
+import com.example.ui.components.MobLogo
+import com.example.ui.theme.MobBackgroundBlack
 import com.example.ui.theme.MobDivider
 import com.example.ui.theme.MobElevatedSurface
-import com.example.ui.theme.MobInkOnAccent
 import com.example.ui.theme.MobSurface
 import com.example.ui.theme.MobTextPrimary
 
@@ -70,20 +66,16 @@ fun MessageBubble(
         verticalAlignment = Alignment.Bottom
     ) {
         if (!isUser) {
-            Image(
-                painter = painterResource(id = R.drawable.mob_orb),
+            MobLogo(
+                height = 28.dp,
                 contentDescription = stringResource(R.string.cd_mob_avatar),
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .padding(end = 10.dp, bottom = 4.dp)
-                    .size(28.dp)
-                    .clip(CircleShape)
+                modifier = Modifier.padding(end = 10.dp, bottom = 4.dp)
             )
         }
 
         val bubbleShape = RoundedCornerShape(22.dp)
         val backgroundColor = if (isUser) MobElevatedSurface else MobSurface
-        val borderColor = if (isUser) MobAccentViolet.copy(alpha = 0.65f) else MobDivider
+        val borderColor = if (highContrastBorders) MobDivider else MobDivider.copy(alpha = 0.7f)
 
         Column(
             modifier = Modifier
@@ -91,7 +83,7 @@ fun MessageBubble(
                 .clip(bubbleShape)
                 .background(backgroundColor)
                 .border(borderWidth, borderColor, bubbleShape)
-                .padding(horizontal = 20.dp, vertical = 16.dp)
+                .padding(horizontal = 18.dp, vertical = 14.dp)
                 .testTag(if (isUser) "user_message_bubble" else "mob_message_bubble")
         ) {
             Text(
@@ -106,10 +98,10 @@ fun MessageBubble(
                     Spacer(modifier = Modifier.height(14.dp))
                     Button(
                         onClick = { onDeviceActionClick(action) },
-                        shape = RoundedCornerShape(18.dp),
+                        shape = RoundedCornerShape(999.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = MobAccentLavender,
-                            contentColor = MobInkOnAccent
+                            containerColor = Color.White,
+                            contentColor = MobBackgroundBlack
                         ),
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
@@ -144,10 +136,10 @@ fun MessageBubble(
                     if (isSpeaking) {
                         Button(
                             onClick = onStopSpeakingClick,
-                            shape = RoundedCornerShape(16.dp),
+                            shape = RoundedCornerShape(999.dp),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = MobAccentLavender,
-                                contentColor = MobInkOnAccent
+                                containerColor = Color.White,
+                                contentColor = MobBackgroundBlack
                             ),
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
@@ -169,11 +161,11 @@ fun MessageBubble(
 
                     OutlinedButton(
                         onClick = { onRepeatOrSpeakClick(message.content, message.id) },
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(999.dp),
                         colors = ButtonDefaults.outlinedButtonColors(
                             contentColor = MobTextPrimary
                         ),
-                        border = androidx.compose.foundation.BorderStroke(borderWidth, MobDivider),
+                        border = BorderStroke(borderWidth, MobDivider),
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
                             .testTag("repeat_message_button_${message.id}")

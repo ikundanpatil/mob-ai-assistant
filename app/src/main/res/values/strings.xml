@@ -11,9 +11,51 @@
     <string name="cd_cancel_button">Cancel current action</string>
     <string name="cd_mob_avatar">MOB assistant avatar</string>
     <string name="cd_speak_message">Repeat message aloud</string>
+    <string name="cd_navigate_back">Navigate back</string>
     <string name="nav_home">Home</string>
+    <string name="nav_chat">Chat</string>
     <string name="nav_conversation">Conversation</string>
+    <string name="nav_profile">Profile</string>
     <string name="nav_history">History</string>
+
+    <!-- Figma Redesign Home / Chat / Profile / Settings copy -->
+    <string name="home_eyebrow">YOUR PERSONAL ASSISTANT</string>
+    <string name="home_heading">How can I help?</string>
+    <string name="home_card_title">Start a conversation</string>
+    <string name="home_card_subtitle">Type or speak with MOB.</string>
+    <string name="home_open_chat_btn">Open chat</string>
+    <string name="home_section_your_assistant">Your assistant</string>
+    <string name="home_personal_voice">Personal Voice</string>
+    <string name="home_conversation_history">Conversation History</string>
+
+    <string name="chat_empty_title">Let\u2019s talk.</string>
+    <string name="chat_empty_subtitle">Type a message or use your voice.</string>
+    <string name="chat_input_placeholder">Message MOB</string>
+
+    <string name="profile_title">Profile</string>
+    <string name="mob_account_title">MOB Account</string>
+    <string name="mob_account_subtitle">Your personal assistant</string>
+    <string name="edit_profile_title">Edit Profile</string>
+    <string name="section_account">Account</string>
+    <string name="google_account_title">Google Account</string>
+    <string name="account_privacy_title">Account &amp; Privacy</string>
+    <string name="section_preferences">Preferences</string>
+    <string name="settings_appearance_value_system">System</string>
+    <string name="settings_voice_speech_title">Voice &amp; Speech</string>
+    <string name="section_personal_assistant">Personal Assistant</string>
+    <string name="voice_cloning_title">Voice Cloning</string>
+    <string name="assistant_preferences_title">Assistant Preferences</string>
+    <string name="section_resources">Resources</string>
+    <string name="help_support_title">Help &amp; Support</string>
+    <string name="privacy_policy_title">Privacy Policy</string>
+    <string name="sign_out_title">Sign Out</string>
+    <string name="help_support_intro">Ask MOB naturally by typing or tapping the microphone. MOB can answer everyday questions step by step or prepare phone actions for your confirmation.</string>
+    <string name="help_support_commands_title">Voice &amp; Command Examples</string>
+    <string name="help_support_commands_body">\u2022 \u201cCall Rahul\u201d or \u201cDial 9876543210\u201d\n\u2022 \u201cRemind me to take medicine at 8 PM\u201d\n\u2022 \u201cDirections to nearby pharmacy\u201d\n\u2022 \u201cHow do I pay with UPI?\u201d</string>
+    <string name="help_support_privacy_tip">If microphone access is denied or offline mode is active, you can always type in Chat or adjust settings in Permissions and Account &amp; Privacy.</string>
+    <string name="privacy_policy_summary_title">How MOB Protects Your Data</string>
+    <string name="privacy_policy_summary_body">Conversations stored on this device are encrypted using AES-256-GCM via Android Keystore. Raw microphone audio is never saved locally. Cloud AI reasoning (Firebase AI Logic), optional Cloud Voice Providers (Voice Gateway), and encrypted Google Drive backups (appDataFolder) each require your explicit consent or sign-in.</string>
+    <string name="voice_cloning_sign_in_required">Sign in with Google in Account settings before creating or managing custom ElevenLabs voice clones.</string>
 
     <!-- Interaction & voice modes -->
     <string name="mode_auto_label">Auto</string>

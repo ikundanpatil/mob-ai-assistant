@@ -9,8 +9,13 @@ enum class MobDestination(
     @StringRes val labelRes: Int
 ) {
     HOME("home", "Home", R.string.nav_home),
-    CONVERSATION("conversation", "Conversation", R.string.nav_conversation),
-    HISTORY("history", "History", R.string.nav_history)
+    CONVERSATION("conversation", "Chat", R.string.nav_chat),
+    PROFILE("profile", "Profile", R.string.nav_profile),
+    HISTORY("history", "History", R.string.nav_history);
+
+    companion object {
+        val bottomTabs: List<MobDestination> = listOf(HOME, CONVERSATION, PROFILE)
+    }
 }
 
 enum class InteractionOverlayState {

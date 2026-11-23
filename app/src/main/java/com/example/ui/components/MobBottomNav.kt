@@ -15,9 +15,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -37,11 +39,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.model.MobDestination
-import com.example.ui.theme.MobAccentLavender
 import com.example.ui.theme.MobBackgroundBlack
+import com.example.ui.theme.MobBottomBarSurface
 import com.example.ui.theme.MobDivider
-import com.example.ui.theme.MobElevatedSurface
-import com.example.ui.theme.MobSurface
+import com.example.ui.theme.MobNavIndicator
 import com.example.ui.theme.MobTextPrimary
 import com.example.ui.theme.MobTextSecondary
 
@@ -54,16 +55,16 @@ fun MobBottomNavigationBar(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(MobSurface)
+            .background(MobBottomBarSurface)
     ) {
-        HorizontalDivider(thickness = 1.dp, color = MobDivider)
+        HorizontalDivider(thickness = 0.8.dp, color = MobDivider)
         NavigationBar(
-            containerColor = MobSurface,
+            containerColor = MobBottomBarSurface,
             contentColor = MobTextPrimary,
             tonalElevation = 0.dp,
             windowInsets = WindowInsets.navigationBars
         ) {
-            MobDestination.entries.forEach { destination ->
+            MobDestination.bottomTabs.forEach { destination ->
                 val selected = destination == currentDestination
                 val icon = destinationIcon(destination, selected)
                 val labelText = stringResource(destination.labelRes)
@@ -80,16 +81,16 @@ fun MobBottomNavigationBar(
                     label = {
                         Text(
                             text = labelText,
-                            style = MaterialTheme.typography.labelLarge,
-                            maxLines = 2,
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
                             textAlign = TextAlign.Center,
                             overflow = TextOverflow.Ellipsis
                         )
                     },
                     colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = MobAccentLavender,
-                        selectedTextColor = MobAccentLavender,
-                        indicatorColor = MobElevatedSurface,
+                        selectedIconColor = MobTextPrimary,
+                        selectedTextColor = MobTextPrimary,
+                        indicatorColor = MobNavIndicator,
                         unselectedIconColor = MobTextSecondary,
                         unselectedTextColor = MobTextSecondary
                     ),
@@ -108,7 +109,7 @@ fun MobSideNavigationRail(
 ) {
     Row(modifier = modifier.background(MobBackgroundBlack)) {
         NavigationRail(
-            containerColor = MobBackgroundBlack,
+            containerColor = MobBottomBarSurface,
             contentColor = MobTextPrimary,
             windowInsets = WindowInsets.safeDrawing.only(
                 WindowInsetsSides.Vertical + WindowInsetsSides.Start
@@ -117,7 +118,7 @@ fun MobSideNavigationRail(
                 .fillMaxHeight()
                 .testTag("mob_side_navigation_rail")
         ) {
-            MobDestination.entries.forEach { destination ->
+            MobDestination.bottomTabs.forEach { destination ->
                 val selected = destination == currentDestination
                 val labelText = stringResource(destination.labelRes)
                 NavigationRailItem(
@@ -133,16 +134,16 @@ fun MobSideNavigationRail(
                     label = {
                         Text(
                             text = labelText,
-                            style = MaterialTheme.typography.labelLarge,
-                            maxLines = 2,
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
                             textAlign = TextAlign.Center,
                             overflow = TextOverflow.Ellipsis
                         )
                     },
                     colors = NavigationRailItemDefaults.colors(
-                        selectedIconColor = MobAccentLavender,
-                        selectedTextColor = MobAccentLavender,
-                        indicatorColor = MobElevatedSurface,
+                        selectedIconColor = MobTextPrimary,
+                        selectedTextColor = MobTextPrimary,
+                        indicatorColor = MobNavIndicator,
                         unselectedIconColor = MobTextSecondary,
                         unselectedTextColor = MobTextSecondary
                     ),
@@ -151,7 +152,7 @@ fun MobSideNavigationRail(
             }
         }
         VerticalDivider(
-            thickness = 1.dp,
+            thickness = 0.8.dp,
             color = MobDivider,
             modifier = Modifier.fillMaxHeight()
         )
@@ -161,5 +162,6 @@ fun MobSideNavigationRail(
 private fun destinationIcon(destination: MobDestination, selected: Boolean) = when (destination) {
     MobDestination.HOME -> if (selected) Icons.Filled.Home else Icons.Outlined.Home
     MobDestination.CONVERSATION -> if (selected) Icons.Filled.ChatBubble else Icons.Outlined.ChatBubbleOutline
+    MobDestination.PROFILE -> if (selected) Icons.Filled.Person else Icons.Outlined.PersonOutline
     MobDestination.HISTORY -> if (selected) Icons.Filled.History else Icons.Outlined.History
 }

@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -31,8 +32,11 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
@@ -54,9 +58,12 @@ import com.example.ui.components.MobBottomNavigationBar
 import com.example.ui.components.MobInputBar
 import com.example.ui.components.MobNavbar
 import com.example.ui.components.MobSideNavigationRail
+import com.example.ui.components.MobSplashScreen
+import com.example.ui.components.SettingsSubPage
 import com.example.ui.screens.ConversationScreen
 import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.SettingsOverlay
 import com.example.ui.theme.MobBackgroundBlack
 import com.example.ui.theme.MobTheme
@@ -72,6 +79,14 @@ fun MobApp(viewModel: MobViewModel) {
     val navController = rememberNavController()
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
+
+    var initialSettingsSubPage by remember { mutableStateOf<SettingsSubPage?>(null) }
+    var showSplash by rememberSaveable { mutableStateOf(true) }
+
+    val openSettingsAt: (SettingsSubPage?) -> Unit = { subPage ->
+        initialSettingsSubPage = subPage
+        viewModel.openSettingsOverlay()
+    }
 
     val triggerHaptic: () -> Unit = {
         if (uiState.preferences.hapticsEnabled) {
@@ -137,6 +152,8 @@ fun MobApp(viewModel: MobViewModel) {
         }
     }
 
+    val isHistorySubScreen = uiState.destination == MobDestination.HISTORY
+
     MobTheme(textScaleFactor = uiState.preferences.textScale.factor) {
         MobBackground {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -152,7 +169,7 @@ fun MobApp(viewModel: MobViewModel) {
                         )
                     },
                     bottomBar = {
-                        if (!isWideScreen && !uiState.showSettingsOverlay) {
+                        if (!isWideScreen && !uiState.showSettingsOverlay && !isHistorySubScreen) {
                             MobBottomNavigationBar(
                                 currentDestination = uiState.destination,
                                 onSelectDestination = { dest ->
@@ -169,7 +186,7 @@ fun MobApp(viewModel: MobViewModel) {
                             .padding(innerPadding)
                             .consumeWindowInsets(innerPadding)
                     ) {
-                        if (isWideScreen && !uiState.showSettingsOverlay) {
+                        if (isWideScreen && !uiState.showSettingsOverlay && !isHistorySubScreen) {
                             MobSideNavigationRail(
                                 currentDestination = uiState.destination,
                                 onSelectDestination = { dest ->
@@ -188,24 +205,20 @@ fun MobApp(viewModel: MobViewModel) {
                                     WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)
                                 )
                         ) {
-                            MobNavbar(
-                                showNewChatButton = uiState.destination == MobDestination.CONVERSATION,
-                                highContrastBorders = uiState.preferences.highContrastBorders,
-                                onLogoClick = {
-                                    triggerHaptic()
-                                    viewModel.navigateTo(MobDestination.HOME)
-                                },
-                                onNewChatClick = {
-                                    triggerHaptic()
-                                    viewModel.startNewConversation(goToHome = true)
-                                },
-                                onSettingsClick = {
-                                    triggerHaptic()
-                                    viewModel.openSettingsOverlay()
-                                }
-                            )
+                            if (!isHistorySubScreen) {
+                                MobNavbar(
+                                    onLogoClick = {
+                                        triggerHaptic()
+                                        viewModel.navigateTo(MobDestination.HOME)
+                                    },
+                                    onSettingsClick = {
+                                        triggerHaptic()
+                                        openSettingsAt(null)
+                                    }
+                                )
+                            }
 
-                            val showInputBar = uiState.destination != MobDestination.HISTORY ||
+                            val showInputBar = uiState.destination == MobDestination.CONVERSATION ||
                                 uiState.overlayState != InteractionOverlayState.NONE
 
                             Box(
@@ -213,7 +226,7 @@ fun MobApp(viewModel: MobViewModel) {
                                     .weight(1f)
                                     .fillMaxSize()
                                     .then(
-                                        if (isWideScreen && !showInputBar) {
+                                        if (isWideScreen && !showInputBar && !isHistorySubScreen) {
                                             Modifier.navigationBarsPadding()
                                         } else {
                                             Modifier
@@ -223,24 +236,29 @@ fun MobApp(viewModel: MobViewModel) {
                                 NavHost(
                                     navController = navController,
                                     startDestination = MobDestination.HOME.route,
-                                    enterTransition = { fadeIn(animationSpec = tween(200)) },
-                                    exitTransition = { fadeOut(animationSpec = tween(160)) }
+                                    enterTransition = { fadeIn(animationSpec = tween(180)) },
+                                    exitTransition = { fadeOut(animationSpec = tween(140)) }
                                 ) {
                                     composable(MobDestination.HOME.route) {
                                         HomeScreen(
-                                            userName = uiState.preferences.userName,
-                                            preferredMode = uiState.preferences.preferredMode,
                                             saveHistoryLocally = uiState.preferences.saveHistoryLocally,
-                                            suggestedCommands = uiState.suggestedCommands,
                                             errorMessage = uiState.errorMessage,
                                             hasRetryablePrompt = uiState.lastFailedPrompt != null,
                                             micPermissionDeniedBanner = uiState.micPermissionDeniedBanner,
                                             highContrastBorders = uiState.preferences.highContrastBorders,
-                                            onSuggestedCommandClick = { prompt ->
+                                            onOpenChat = {
                                                 triggerHaptic()
-                                                viewModel.submitSuggestedCommand(prompt)
+                                                viewModel.navigateTo(MobDestination.CONVERSATION)
                                             },
-                                            onOrbClick = requestOrStartListening,
+                                            onStartVoice = requestOrStartListening,
+                                            onOpenPersonalVoice = {
+                                                triggerHaptic()
+                                                openSettingsAt(SettingsSubPage.PERSONAL_VOICE)
+                                            },
+                                            onOpenHistory = {
+                                                triggerHaptic()
+                                                viewModel.navigateTo(MobDestination.HISTORY)
+                                            },
                                             onRetry = { viewModel.retryLastFailedPrompt() },
                                             onDismissError = { viewModel.dismissError() },
                                             onDismissMicBanner = { viewModel.dismissMicPermissionBanner() }
@@ -280,9 +298,43 @@ fun MobApp(viewModel: MobViewModel) {
                                                     }
                                                 }
                                             },
+                                            onStartVoice = requestOrStartListening,
+                                            onNewChat = {
+                                                triggerHaptic()
+                                                viewModel.startNewConversation(goToHome = false)
+                                            },
                                             onRetry = { viewModel.retryLastFailedPrompt() },
                                             onDismissError = { viewModel.dismissError() },
                                             onGoHome = { viewModel.navigateTo(MobDestination.HOME) }
+                                        )
+                                    }
+
+                                    composable(MobDestination.PROFILE.route) {
+                                        ProfileScreen(
+                                            preferences = uiState.preferences,
+                                            authState = uiState.authState,
+                                            highContrastBorders = uiState.preferences.highContrastBorders,
+                                            onOpenMobAccount = {
+                                                triggerHaptic()
+                                                openSettingsAt(SettingsSubPage.MOB_ACCOUNT)
+                                            },
+                                            onOpenEditProfile = {
+                                                triggerHaptic()
+                                                openSettingsAt(SettingsSubPage.EDIT_PROFILE)
+                                            },
+                                            onOpenGoogleAccount = {
+                                                triggerHaptic()
+                                                openSettingsAt(SettingsSubPage.GOOGLE_ACCOUNT)
+                                            },
+                                            onOpenAccountPrivacy = {
+                                                triggerHaptic()
+                                                openSettingsAt(SettingsSubPage.ACCOUNT_PRIVACY)
+                                            },
+                                            onOpenSettings = {
+                                                triggerHaptic()
+                                                openSettingsAt(null)
+                                            },
+                                            onBackToHome = { viewModel.navigateTo(MobDestination.HOME) }
                                         )
                                     }
 
@@ -301,9 +353,13 @@ fun MobApp(viewModel: MobViewModel) {
                                             onDeleteConversation = viewModel::deleteConversation,
                                             onNewConversation = {
                                                 triggerHaptic()
-                                                viewModel.startNewConversation(goToHome = true)
+                                                viewModel.startNewConversation(goToHome = false)
+                                                viewModel.navigateTo(MobDestination.CONVERSATION)
                                             },
-                                            onBackToHome = { viewModel.navigateTo(MobDestination.HOME) }
+                                            onBackToHome = { viewModel.navigateTo(MobDestination.HOME) },
+                                            modifier = Modifier
+                                                .statusBarsPadding()
+                                                .navigationBarsPadding()
                                         )
                                     }
                                 }
@@ -353,6 +409,7 @@ fun MobApp(viewModel: MobViewModel) {
                         personalVoiceState = uiState.personalVoiceState,
                         voiceOutputState = uiState.voiceOutputState,
                         voiceCloningState = uiState.voiceCloningState,
+                        initialSubPage = initialSettingsSubPage,
                         onUserNameChange = viewModel::setUserName,
                         onSignInWithGoogle = {
                             viewModel.signInWithGoogle(context.findActivity() ?: context)
@@ -381,6 +438,11 @@ fun MobApp(viewModel: MobViewModel) {
                         onRequestDeleteCustomVoice = viewModel::requestDeleteCustomVoice,
                         onConfirmDeleteCustomVoice = viewModel::confirmDeleteCustomVoice,
                         onDismissDeleteCustomVoice = viewModel::dismissDeleteCustomVoice,
+                        onOpenConversationHistory = {
+                            initialSettingsSubPage = null
+                            viewModel.closeSettingsOverlay()
+                            viewModel.navigateTo(MobDestination.HISTORY)
+                        },
                         onSelectMode = viewModel::setPreferredMode,
                         onToggleTts = viewModel::setTtsEnabled,
                         onSelectSpeechRate = viewModel::setSpeechRate,
@@ -407,9 +469,17 @@ fun MobApp(viewModel: MobViewModel) {
                         onDeleteDriveBackup = viewModel::deleteDriveBackup,
                         onDisconnectGoogleDrive = viewModel::disconnectGoogleDrive,
                         onClearBackupOperationState = viewModel::clearBackupOperationState,
-                        onDismiss = viewModel::closeSettingsOverlay
+                        onDismiss = {
+                            initialSettingsSubPage = null
+                            viewModel.closeSettingsOverlay()
+                        }
                     )
                 }
+
+                MobSplashScreen(
+                    visible = showSplash,
+                    onFinished = { showSplash = false }
+                )
             }
         }
     }

@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.AddComment
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -46,6 +47,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -57,7 +59,6 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.model.ConversationSummary
 import com.example.ui.components.NoticeCard
-import com.example.ui.theme.MobAccentLavender
 import com.example.ui.theme.MobBackgroundBlack
 import com.example.ui.theme.MobDivider
 import com.example.ui.theme.MobElevatedSurface
@@ -97,30 +98,46 @@ fun HistoryScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 680.dp)
-                .padding(horizontal = 20.dp)
+                .padding(horizontal = 18.dp)
         ) {
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = stringResource(R.string.history_screen_title),
-                    style = MaterialTheme.typography.headlineLarge,
-                    color = MobTextPrimary,
-                    modifier = Modifier
-                        .semantics { heading() }
-                        .testTag("history_header_title")
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = onBackToHome,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .size(48.dp)
+                            .testTag("history_back_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = stringResource(R.string.cd_navigate_back),
+                            tint = MobTextPrimary
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = stringResource(R.string.history_screen_title),
+                        style = MaterialTheme.typography.headlineLarge,
+                        color = MobTextPrimary,
+                        modifier = Modifier
+                            .semantics { heading() }
+                            .testTag("history_header_title")
+                    )
+                }
 
                 Button(
                     onClick = onNewConversation,
-                    shape = RoundedCornerShape(18.dp),
+                    shape = RoundedCornerShape(999.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = MobAccentLavender,
-                        contentColor = MobInkOnAccent
+                        containerColor = Color.White,
+                        contentColor = MobBackgroundBlack
                     ),
                     modifier = Modifier
                         .heightIn(min = 48.dp)
@@ -153,14 +170,14 @@ fun HistoryScreen(
                 )
             }
 
-            // Search bar (#222226 charcoal, 20dp rounded)
+            // Search bar (#1C1C1E charcoal, 24dp rounded)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 56.dp)
-                    .clip(RoundedCornerShape(20.dp))
+                    .heightIn(min = 54.dp)
+                    .clip(RoundedCornerShape(24.dp))
                     .background(MobSurface)
-                    .border(borderWidth, MobDivider, RoundedCornerShape(20.dp))
+                    .border(borderWidth, MobDivider, RoundedCornerShape(24.dp))
                     .padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -177,7 +194,7 @@ fun HistoryScreen(
                         onValueChange = onSearchQueryChange,
                         singleLine = true,
                         textStyle = MaterialTheme.typography.bodyLarge.copy(color = MobTextPrimary),
-                        cursorBrush = SolidColor(MobAccentLavender),
+                        cursorBrush = SolidColor(Color.White),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("history_search_input"),
@@ -232,7 +249,7 @@ fun HistoryScreen(
                         Icon(
                             imageVector = Icons.Outlined.History,
                             contentDescription = null,
-                            tint = MobAccentLavender,
+                            tint = MobTextPrimary,
                             modifier = Modifier.size(32.dp)
                         )
                         Spacer(modifier = Modifier.height(12.dp))
@@ -262,9 +279,9 @@ fun HistoryScreen(
                             Text(
                                 text = stringResource(section.group.labelRes),
                                 style = MaterialTheme.typography.titleMedium,
-                                color = MobAccentLavender,
+                                color = MobTextSecondary,
                                 modifier = Modifier
-                                    .padding(top = 8.dp, bottom = 4.dp)
+                                    .padding(top = 8.dp, bottom = 4.dp, start = 4.dp)
                                     .semantics { heading() }
                             )
                         }
@@ -314,7 +331,7 @@ fun HistoryScreen(
                         pendingDelete = null
                         onDeleteConversation(target.id)
                     },
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(999.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MobError,
                         contentColor = MobInkOnAccent
@@ -355,7 +372,7 @@ private fun HistoryConversationCard(
     onDeleteClick: () -> Unit
 ) {
     val borderWidth = if (highContrastBorders) 1.5.dp else 1.dp
-    val shape = RoundedCornerShape(22.dp)
+    val shape = RoundedCornerShape(20.dp)
     val relativeTime = remember(summary.updatedAt) {
         DateUtils.getRelativeTimeSpanString(
             summary.updatedAt,
@@ -372,11 +389,11 @@ private fun HistoryConversationCard(
             .background(if (isActive) MobElevatedSurface else MobSurface)
             .border(
                 width = borderWidth,
-                color = if (isActive) MobAccentLavender.copy(alpha = 0.7f) else MobDivider,
+                color = if (isActive) Color.White.copy(alpha = 0.7f) else MobDivider,
                 shape = shape
             )
             .clickable(onClick = onClick)
-            .padding(start = 20.dp, top = 16.dp, bottom = 16.dp, end = 10.dp)
+            .padding(start = 18.dp, top = 14.dp, bottom = 14.dp, end = 8.dp)
             .testTag("history_card_${summary.id}"),
         verticalAlignment = Alignment.CenterVertically
     ) {
