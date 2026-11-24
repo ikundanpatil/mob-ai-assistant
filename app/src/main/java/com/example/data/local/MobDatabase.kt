@@ -9,7 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [ConversationEntity::class, MessageEntity::class],
-    version = 2,
+    version = 3,
     exportSchema = true
 )
 abstract class MobDatabase : RoomDatabase() {
@@ -41,7 +41,25 @@ abstract class MobDatabase : RoomDatabase() {
             }
         }
 
-        val ALL_MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2)
+        /**
+         * Non-destructive v2 -> v3 migration adding composite query indices for per-account
+         * conversation sorting, message thread loading, and owner-scoped message queries.
+         */
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_conversations_ownerUid_updatedAt` ON `conversations` (`ownerUid`, `updatedAt`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_messages_conversationId_ownerUid_timestamp` ON `messages` (`conversationId`, `ownerUid`, `timestamp`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_messages_ownerUid_timestamp` ON `messages` (`ownerUid`, `timestamp`)"
+                )
+            }
+        }
+
+        val ALL_MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3)
 
         val NO_OP_FUTURE_MIGRATIONS: Array<Migration> = ALL_MIGRATIONS
 

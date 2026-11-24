@@ -52,11 +52,13 @@ import com.example.services.VoiceSampleEvent
 import com.example.services.VoiceSampleSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
@@ -155,7 +157,7 @@ val DEFAULT_SUGGESTED_COMMANDS = listOf(
     )
 )
 
-@OptIn(ExperimentalCoroutinesApi::class)
+@OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 class MobViewModel(
     private val conversationRepository: ConversationRepository,
     private val preferencesRepository: PreferencesStore,
@@ -166,7 +168,8 @@ class MobViewModel(
     private val currentTimeMillisProvider: () -> Long = { System.currentTimeMillis() },
     private val authSessionProvider: AuthSessionProvider = NoOpAuthSessionProvider,
     private val voiceCatalogGateway: VoiceCatalogGateway? = null,
-    private val voiceSampleSource: VoiceSampleSource = NoOpVoiceSampleSource
+    private val voiceSampleSource: VoiceSampleSource = NoOpVoiceSampleSource,
+    private val searchDebounceMs: Long = DEFAULT_SEARCH_DEBOUNCE_MS
 ) : ViewModel() {
 
     private val destinationFlow = MutableStateFlow(MobDestination.HOME)
@@ -282,11 +285,49 @@ class MobViewModel(
         }
     }
 
-    private val filteredConversationsFlow = historySearchQueryFlow.flatMapLatest { query ->
+    private val debouncedSearchQueryFlow = historySearchQueryFlow
+        .map { it.trim() }
+        .distinctUntilChanged()
+        .debounce { query -> if (query.isEmpty()) 0L else searchDebounceMs }
+        .distinctUntilChanged()
+
+    private val filteredConversationsFlow = debouncedSearchQueryFlow.flatMapLatest { query ->
         conversationRepository.observeConversations(query)
     }
 
-    private val allConversationsCountFlow = conversationRepository.observeConversations("")
+    private val groupedHistoryFlow = filteredConversationsFlow
+        .distinctUntilChanged()
+        .map { items ->
+            groupConversationsByDate(
+                items = items,
+                nowMillis = currentTimeMillisProvider()
+            )
+        }
+        .distinctUntilChanged()
+
+    private val allConversationsCountFlow = conversationRepository.observeConversationCount()
+
+    /**
+     * High-frequency UI streams isolated from [uiState] so 10Hz audio RMS updates and
+     * 200ms recording timer ticks never recompose the entire app scaffold or regroup history.
+     */
+    val voiceRmsFlow: StateFlow<Float> = speechService.state
+        .map { it.rmsNormalized }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = 0f
+        )
+
+    val voiceRecordingElapsedMsFlow: StateFlow<Long> = voiceSampleSource.recordingState
+        .map { it.elapsedMs }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = 0L
+        )
 
     private val navAndThreadFlow = combine(
         destinationFlow,
@@ -301,10 +342,10 @@ class MobViewModel(
     private val historyAndMessagesFlow = combine(
         activeMessagesFlow,
         historySearchQueryFlow,
-        filteredConversationsFlow,
+        groupedHistoryFlow,
         allConversationsCountFlow
-    ) { messages, query, filtered, all ->
-        HistorySnapshot(messages, query, filtered, all.size)
+    ) { messages, query, groupedHistory, totalCount ->
+        HistorySnapshot(messages, query, groupedHistory, totalCount)
     }
 
     private val effectivePersonalVoiceFlow = combine(
@@ -327,22 +368,30 @@ class MobViewModel(
         }
     }
 
+    private val isVoiceRecordingFlow = voiceSampleSource.recordingState
+        .map { it.isRecording }
+        .distinctUntilChanged()
+
     private val voiceCloningFlow = combine(
         voiceCloningDraftFlow,
-        voiceSampleSource.recordingState,
+        isVoiceRecordingFlow,
         voiceSampleSource.samplePlaybackState
-    ) { draft, recState, playState ->
+    ) { draft, isRecording, playState ->
         draft.copy(
-            isRecording = recState.isRecording,
-            recordingElapsedMs = recState.elapsedMs,
+            isRecording = isRecording,
+            recordingElapsedMs = 0L,
             isPlayingSample = playState.isPlaying,
             errorMessage = draft.errorMessage ?: playState.errorMessage
         )
     }
 
+    private val speechStructureFlow = speechService.state
+        .map { it.copy(rmsNormalized = 0f) }
+        .distinctUntilChanged()
+
     private val servicesFlow = combine(
         preferencesRepository.preferencesFlow,
-        speechService.state,
+        speechStructureFlow,
         voiceOutputService.outputState,
         isSendingFlow,
         effectivePersonalVoiceFlow
@@ -419,10 +468,7 @@ class MobViewModel(
             isEphemeralSession = nav.isEphemeral,
             messages = hist.messages,
             historySearchQuery = hist.query,
-            groupedHistory = groupConversationsByDate(
-                items = hist.filteredConversations,
-                nowMillis = currentTimeMillisProvider()
-            ),
+            groupedHistory = hist.groupedHistory,
             totalSavedCount = hist.totalCount,
             preferences = svc.preferences,
             speechState = svc.speechState,
@@ -1703,7 +1749,7 @@ class MobViewModel(
     private data class HistorySnapshot(
         val messages: List<ChatMessage>,
         val query: String,
-        val filteredConversations: List<ConversationSummary>,
+        val groupedHistory: List<GroupedHistorySection>,
         val totalCount: Int
     )
 
@@ -1739,6 +1785,8 @@ class MobViewModel(
     )
 
     companion object {
+        const val DEFAULT_SEARCH_DEBOUNCE_MS = 250L
+
         fun groupConversationsByDate(
             items: List<ConversationSummary>,
             nowMillis: Long

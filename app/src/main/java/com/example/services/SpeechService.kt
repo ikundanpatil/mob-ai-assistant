@@ -3,14 +3,17 @@ package com.example.services
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.os.Build
 import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
-import android.util.Base64
 import android.util.Log
 import com.example.model.SttProviderMode
 import kotlinx.coroutines.CompletableDeferred
@@ -18,6 +21,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -27,12 +31,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import kotlin.math.abs
 import kotlin.math.log10
 import kotlin.math.sqrt
@@ -189,6 +193,18 @@ private class AndroidPcmAudioCapture(
 internal interface SpeechRecognizerAdapter {
     fun setRecognitionListener(listener: RecognitionListener)
     fun startListening(recognizerIntent: Intent)
+    fun startListeningForLanguage(languageTag: String) {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(
+                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+            )
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageTag)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+        }
+        startListening(intent)
+    }
     fun stopListening()
     fun cancel()
     fun destroy()
@@ -225,14 +241,137 @@ private class AndroidSpeechRecognizerAdapter(
     override fun destroy() = recognizer.destroy()
 }
 
+internal interface SpeechAudioFocusController {
+    fun requestFocus(onFocusLost: () -> Unit): Boolean
+    fun abandonFocus()
+}
+
+internal object NoOpSpeechAudioFocusController : SpeechAudioFocusController {
+    override fun requestFocus(onFocusLost: () -> Unit): Boolean = true
+    override fun abandonFocus() = Unit
+}
+
+internal class AndroidSpeechAudioFocusController(
+    context: Context
+) : SpeechAudioFocusController {
+    private val audioManager =
+        context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private val lock = Any()
+    private var hasFocus = false
+    private var legacyListener: AudioManager.OnAudioFocusChangeListener? = null
+    private var focusRequest: Any? = null // AudioFocusRequest on API 26+
+
+    override fun requestFocus(onFocusLost: () -> Unit): Boolean {
+        val am = audioManager ?: return true
+        val listener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+            if (focusChange == AudioManager.AUDIOFOCUS_LOSS ||
+                focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
+            ) {
+                val shouldNotify = synchronized(lock) {
+                    if (hasFocus) {
+                        abandonLocked(am)
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (shouldNotify) {
+                    onFocusLost()
+                }
+            }
+        }
+
+        return synchronized(lock) {
+            if (hasFocus) {
+                abandonLocked(am)
+            }
+            val result = try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                        .setAudioAttributes(
+                            AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                .build()
+                        )
+                        .setOnAudioFocusChangeListener(listener)
+                        .build()
+                    focusRequest = req
+                    legacyListener = listener
+                    am.requestAudioFocus(req)
+                } else {
+                    @Suppress("DEPRECATION")
+                    val legacyResult = am.requestAudioFocus(
+                        listener,
+                        AudioManager.STREAM_MUSIC,
+                        AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE
+                    )
+                    legacyListener = listener
+                    legacyResult
+                }
+            } catch (_: Throwable) {
+                AudioManager.AUDIOFOCUS_REQUEST_FAILED
+            }
+
+            if (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                hasFocus = true
+                true
+            } else {
+                hasFocus = false
+                focusRequest = null
+                legacyListener = null
+                false
+            }
+        }
+    }
+
+    override fun abandonFocus() {
+        val am = audioManager ?: return
+        synchronized(lock) {
+            if (hasFocus) {
+                abandonLocked(am)
+            }
+        }
+    }
+
+    private fun abandonLocked(am: AudioManager) {
+        hasFocus = false
+        val req = focusRequest
+        val listener = legacyListener
+        focusRequest = null
+        legacyListener = null
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if (req is AudioFocusRequest) {
+                    am.abandonAudioFocusRequest(req)
+                }
+            } else if (listener != null) {
+                @Suppress("DEPRECATION")
+                am.abandonAudioFocus(listener)
+            }
+        } catch (_: Throwable) {
+        }
+    }
+}
+
 class AndroidSpeechService internal constructor(
     private val recognizerFactory: SpeechRecognizerAdapterFactory,
     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
-    private val stopFallbackTimeoutMs: Long = DEFAULT_STOP_FALLBACK_TIMEOUT_MS
+    private val stopFallbackTimeoutMs: Long = DEFAULT_STOP_FALLBACK_TIMEOUT_MS,
+    private val audioFocusController: SpeechAudioFocusController = NoOpSpeechAudioFocusController
 ) : SpeechService, NativeSpeechDelegate {
 
+    internal constructor(
+        context: Context,
+        audioFocusController: SpeechAudioFocusController
+    ) : this(
+        recognizerFactory = AndroidSpeechRecognizerAdapterFactory(context.applicationContext),
+        audioFocusController = audioFocusController
+    )
+
     constructor(context: Context) : this(
-        recognizerFactory = AndroidSpeechRecognizerAdapterFactory(context.applicationContext)
+        context = context,
+        audioFocusController = AndroidSpeechAudioFocusController(context.applicationContext)
     )
 
     private val scope = CoroutineScope(SupervisorJob() + mainDispatcher)
@@ -282,6 +421,7 @@ class AndroidSpeechService internal constructor(
             preservedPrefix = prefix.trim()
 
             if (!recognizerFactory.isRecognitionAvailable()) {
+                audioFocusController.abandonFocus()
                 _state.update {
                     it.copy(
                         isAvailable = false,
@@ -294,22 +434,50 @@ class AndroidSpeechService internal constructor(
                 return@launch
             }
 
+            val token = sessionToken
+            val focusGranted = audioFocusController.requestFocus {
+                scope.launch {
+                    if (token == sessionToken && onFinalCallback != null) {
+                        stopFallbackJob?.cancel()
+                        stopFallbackJob = null
+                        sessionToken += 1L
+                        onFinalCallback = null
+                        latestPartial = ""
+                        preservedPrefix = ""
+                        try {
+                            recognizer?.cancel()
+                        } catch (_: Exception) {
+                        }
+                        _state.update {
+                            it.copy(
+                                isListening = false,
+                                rmsNormalized = 0f,
+                                errorMessage = AUDIO_FOCUS_LOST_MESSAGE
+                            )
+                        }
+                    }
+                }
+            }
+            if (!focusGranted) {
+                onFinalCallback = null
+                _state.update {
+                    it.copy(
+                        isAvailable = true,
+                        isListening = false,
+                        rmsNormalized = 0f,
+                        activeEngineLabel = "Android SpeechRecognizer",
+                        statusNotice = notice,
+                        errorMessage = AUDIO_FOCUS_UNAVAILABLE_MESSAGE
+                    )
+                }
+                return@launch
+            }
+
             try {
                 recognizer?.destroy()
                 val sr = recognizerFactory.create()
-                val token = sessionToken
                 sr.setRecognitionListener(createListener(token))
                 recognizer = sr
-
-                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                    putExtra(
-                        RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                        RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
-                    )
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageTag)
-                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-                }
 
                 _state.update {
                     it.copy(
@@ -324,10 +492,11 @@ class AndroidSpeechService internal constructor(
                         errorMessage = null
                     )
                 }
-                sr.startListening(intent)
+                sr.startListeningForLanguage(languageTag)
             } catch (e: Exception) {
                 safeLogE("Failed to start SpeechRecognizer", e)
                 onFinalCallback = null
+                audioFocusController.abandonFocus()
                 _state.update {
                     it.copy(
                         isListening = false,
@@ -360,6 +529,7 @@ class AndroidSpeechService internal constructor(
                 onFinalCallback = null
                 latestPartial = ""
                 preservedPrefix = ""
+                audioFocusController.abandonFocus()
                 if (combined.isNotBlank()) {
                     _state.update {
                         it.copy(
@@ -397,6 +567,7 @@ class AndroidSpeechService internal constructor(
             } catch (e: Exception) {
                 safeLogE("Error cancelling SpeechRecognizer", e)
             }
+            audioFocusController.abandonFocus()
             _state.update {
                 it.copy(
                     isListening = false,
@@ -425,6 +596,7 @@ class AndroidSpeechService internal constructor(
             safeLogE("Error destroying SpeechRecognizer", e)
         }
         recognizer = null
+        audioFocusController.abandonFocus()
         scope.cancel()
     }
 
@@ -475,6 +647,7 @@ class AndroidSpeechService internal constructor(
             onFinalCallback = null
             latestPartial = ""
             preservedPrefix = ""
+            audioFocusController.abandonFocus()
             if (combined.isNotBlank() &&
                 (error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT || error == SpeechRecognizer.ERROR_NO_MATCH)
             ) {
@@ -503,6 +676,7 @@ class AndroidSpeechService internal constructor(
             onFinalCallback = null
             latestPartial = ""
             preservedPrefix = ""
+            audioFocusController.abandonFocus()
 
             if (finalOutput.isNotBlank()) {
                 _state.update {
@@ -587,6 +761,10 @@ class AndroidSpeechService internal constructor(
     companion object {
         private const val TAG = "AndroidSpeechService"
         internal const val DEFAULT_STOP_FALLBACK_TIMEOUT_MS = 1_500L
+        internal const val AUDIO_FOCUS_LOST_MESSAGE =
+            "Listening paused because another app is using audio."
+        internal const val AUDIO_FOCUS_UNAVAILABLE_MESSAGE =
+            "Audio focus unavailable — another app is using audio."
     }
 }
 
@@ -596,19 +774,25 @@ class HybridSpeechService internal constructor(
     private val audioCaptureFactory: PcmAudioCaptureFactory,
     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val commitWaitTimeoutMs: Long = DEFAULT_COMMIT_TIMEOUT_MS
+    private val commitWaitTimeoutMs: Long = DEFAULT_COMMIT_TIMEOUT_MS,
+    private val audioFocusController: SpeechAudioFocusController = NoOpSpeechAudioFocusController
 ) : SpeechService {
 
     constructor(
         context: Context,
         gatewayClient: VoiceGatewayClient
     ) : this(
-        nativeFallback = AndroidSpeechService(context),
+        nativeFallback = AndroidSpeechService(
+            context = context,
+            audioFocusController = NoOpSpeechAudioFocusController
+        ),
         tokenGateway = VoiceGatewaySttAdapter(gatewayClient),
-        audioCaptureFactory = AndroidPcmAudioCaptureFactory()
+        audioCaptureFactory = AndroidPcmAudioCaptureFactory(),
+        audioFocusController = AndroidSpeechAudioFocusController(context.applicationContext)
     )
 
     private val scope = CoroutineScope(SupervisorJob() + mainDispatcher)
+    private val teardownScope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private val stateLock = Any()
 
     private val _state = MutableStateFlow(
@@ -622,6 +806,8 @@ class HybridSpeechService internal constructor(
     private var stopJob: Job? = null
 
     private var activeSessionId: Long = 0L
+    private var focusSessionId: Long = 0L
+    private var hasAudioFocus: Boolean = false
     private var activeLanguageTag: String = "en-US"
     private var activeAudioCapture: PcmAudioCapture? = null
     private var activeWebSocket: WebSocket? = null
@@ -631,7 +817,7 @@ class HybridSpeechService internal constructor(
     private var speechAudioStarted = false
     private var usingNativeFallback = false
     private var isStoppingCommit = false
-    private var stopCommitDeferred: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+    private var stopCommitDeferred: CompletableDeferred<Unit>? = null
 
     init {
         nativeCollectorJob = scope.launch {
@@ -639,6 +825,11 @@ class HybridSpeechService internal constructor(
                 val forwardNative = synchronized(stateLock) { usingNativeFallback }
                 if (forwardNative) {
                     _state.value = nativeState
+                    if (!nativeState.isListening &&
+                        (nativeState.finalText != null || nativeState.errorMessage != null)
+                    ) {
+                        abandonAudioFocusIfOwned()
+                    }
                 }
             }
         }
@@ -654,11 +845,33 @@ class HybridSpeechService internal constructor(
         onFinalResult: (String) -> Unit
     ) {
         val sessionId: Long
+        val focusToken: Long
         val trimmedUrl = gatewayUrl.trim()
         val hasValidGateway = tokenGateway.isValidGatewayUrl(trimmedUrl)
         val shouldTryElevenLabs = providerMode == SttProviderMode.AUTO && hasValidGateway
 
         stopActiveEnginesInternal(clearUi = false)
+
+        focusToken = synchronized(stateLock) {
+            focusSessionId += 1L
+            focusSessionId
+        }
+        val focusGranted = audioFocusController.requestFocus {
+            handleAudioFocusLost(focusToken)
+        }
+        if (!focusGranted) {
+            _state.value = SpeechState(
+                isAvailable = isRecognitionAvailable(),
+                isListening = false,
+                errorMessage = AndroidSpeechService.AUDIO_FOCUS_UNAVAILABLE_MESSAGE
+            )
+            return
+        }
+        synchronized(stateLock) {
+            if (focusSessionId == focusToken) {
+                hasAudioFocus = true
+            }
+        }
 
         if (!shouldTryElevenLabs) {
             val invalidUrlNotice = if (
@@ -739,15 +952,20 @@ class HybridSpeechService internal constructor(
         }
     }
 
-    private fun startElevenLabsWebSocketSession(
+    private suspend fun startElevenLabsWebSocketSession(
         sessionId: Long,
         tokenPayload: SttTokenPayload,
         languageTag: String
     ) {
         val sampleRate = 16000
-        val capture = try {
-            audioCaptureFactory.create(sampleRate)
-        } catch (e: Exception) {
+        val captureResult = withContext(ioDispatcher) {
+            try {
+                Result.success(audioCaptureFactory.create(sampleRate))
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+        val capture = captureResult.getOrElse { e ->
             logE("AudioRecord creation failed; falling back to SpeechRecognizer", e)
             switchToNativeFallback(
                 sessionId = sessionId,
@@ -758,7 +976,9 @@ class HybridSpeechService internal constructor(
         }
 
         if (!capture.isInitialized) {
-            capture.stopAndRelease()
+            withContext(NonCancellable + ioDispatcher) {
+                capture.stopAndRelease()
+            }
             switchToNativeFallback(
                 sessionId = sessionId,
                 languageTag = languageTag,
@@ -776,7 +996,9 @@ class HybridSpeechService internal constructor(
             }
         }
         if (!attached) {
-            capture.stopAndRelease()
+            withContext(NonCancellable + ioDispatcher) {
+                capture.stopAndRelease()
+            }
             return
         }
 
@@ -786,9 +1008,11 @@ class HybridSpeechService internal constructor(
                 object : WebSocketListener() {
                     override fun onOpen(webSocket: WebSocket, response: Response) {
                         if (!isElevenLabsSessionActive(sessionId)) {
-                            try {
-                                webSocket.close(1000, "Stale session")
-                            } catch (_: Exception) {
+                            teardownScope.launch {
+                                try {
+                                    webSocket.close(1000, "Stale session")
+                                } catch (_: Exception) {
+                                }
                             }
                             return
                         }
@@ -848,9 +1072,11 @@ class HybridSpeechService internal constructor(
             }
         }
         if (!keepSocket) {
-            try {
-                ws.close(1000, "Session ended")
-            } catch (_: Exception) {
+            withContext(NonCancellable + ioDispatcher) {
+                try {
+                    ws.close(1000, "Session ended")
+                } catch (_: Exception) {
+                }
             }
         }
     }
@@ -864,6 +1090,8 @@ class HybridSpeechService internal constructor(
         captureJob?.cancel()
         captureJob = scope.launch(ioDispatcher) {
             val shortBuffer = ShortArray(1600) // ~100ms chunks at 16 kHz
+            val pcmBytes = ByteArray(shortBuffer.size * 2)
+            val frameBuilder = StringBuilder(4600)
             try {
                 capture.startRecording()
                 synchronized(stateLock) {
@@ -884,13 +1112,14 @@ class HybridSpeechService internal constructor(
                             )
                         }
 
-                        val byteBuffer = ByteBuffer.allocate(readCount * 2).order(ByteOrder.LITTLE_ENDIAN)
-                        for (i in 0 until readCount) {
-                            byteBuffer.putShort(shortBuffer[i])
-                        }
-                        val b64 = encodeBase64(byteBuffer.array())
-                        val chunkFrame =
-                            """{"message_type":"input_audio_chunk","audio_base_64":"$b64","commit":false,"sample_rate":$sampleRate}"""
+                        formatPcmChunkFrameInto(
+                            shortBuffer = shortBuffer,
+                            shortCount = readCount,
+                            pcmBytesScratch = pcmBytes,
+                            sampleRate = sampleRate,
+                            out = frameBuilder
+                        )
+                        val chunkFrame = frameBuilder.toString()
 
                         val sent = try {
                             ws.send(chunkFrame)
@@ -984,7 +1213,7 @@ class HybridSpeechService internal constructor(
         }
     }
 
-    private fun switchToNativeFallback(
+    private suspend fun switchToNativeFallback(
         sessionId: Long,
         languageTag: String,
         notice: String?
@@ -1011,13 +1240,17 @@ class HybridSpeechService internal constructor(
             usingNativeFallback = true
         }
 
-        // Single microphone owner: release AudioRecord and WebSocket BEFORE starting SpeechRecognizer
+        // Single microphone owner: release AudioRecord and WebSocket off-Main BEFORE starting SpeechRecognizer
         captureJob?.cancel()
         captureJob = null
-        captureToRelease?.stopAndRelease()
-        try {
-            socketToClose?.close(1000, "Switching to native SpeechRecognizer")
-        } catch (_: Exception) {
+        if (captureToRelease != null || socketToClose != null) {
+            withContext(NonCancellable + ioDispatcher) {
+                captureToRelease?.stopAndRelease()
+                try {
+                    socketToClose?.close(1000, "Switching to native SpeechRecognizer")
+                } catch (_: Exception) {
+                }
+            }
         }
 
         if (callback != null) {
@@ -1040,7 +1273,7 @@ class HybridSpeechService internal constructor(
         val sessionId: Long
         val ws: WebSocket?
         val capture: PcmAudioCapture?
-        val commitDeferred = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val commitDeferred = CompletableDeferred<Unit>()
 
         synchronized(stateLock) {
             if (activeCallback == null || isStoppingCommit) return
@@ -1052,38 +1285,47 @@ class HybridSpeechService internal constructor(
             activeAudioCapture = null
         }
 
-        // Cancel any pending token fetch if stopped before socket opened, and release mic immediately
+        // Cancel any pending token fetch if stopped before socket opened
         if (ws == null) {
             sessionJob?.cancel()
             sessionJob = null
         }
         captureJob?.cancel()
         captureJob = null
-        capture?.stopAndRelease()
         _state.update { it.copy(isListening = false, rmsNormalized = 0f) }
 
         stopJob?.cancel()
         stopJob = scope.launch {
+            if (capture != null) {
+                withContext(NonCancellable + ioDispatcher) {
+                    capture.stopAndRelease()
+                }
+            }
             val commitSent = if (ws != null) {
                 val commitFrame =
                     """{"message_type":"input_audio_chunk","audio_base_64":"","commit":true}"""
-                try {
-                    ws.send(commitFrame)
-                } catch (_: Exception) {
-                    false
+                withContext(NonCancellable + ioDispatcher) {
+                    try {
+                        ws.send(commitFrame)
+                    } catch (_: Exception) {
+                        false
+                    }
                 }
             } else {
                 false
             }
 
             if (commitSent) {
-                kotlinx.coroutines.withTimeoutOrNull(commitWaitTimeoutMs) {
+                withTimeoutOrNull(commitWaitTimeoutMs) {
                     commitDeferred.await()
                 }
             }
 
             val (finalText, cb, socketToClose) = synchronized(stateLock) {
-                if (activeSessionId != sessionId) return@launch
+                if (activeSessionId != sessionId) {
+                    abandonAudioFocusLocked()
+                    return@launch
+                }
                 activeSessionId += 1L
                 val text = buildCombinedTranscriptLocked()
                 val callback = activeCallback
@@ -1097,10 +1339,15 @@ class HybridSpeechService internal constructor(
                 Triple(text, callback, sock)
             }
 
-            try {
-                socketToClose?.close(1000, "Client stopped")
-            } catch (_: Exception) {
+            if (socketToClose != null) {
+                withContext(NonCancellable + ioDispatcher) {
+                    try {
+                        socketToClose.close(1000, "Client stopped")
+                    } catch (_: Exception) {
+                    }
+                }
             }
+            abandonAudioFocusIfOwned()
 
             _state.update {
                 it.copy(
@@ -1137,6 +1384,47 @@ class HybridSpeechService internal constructor(
         scope.cancel()
     }
 
+    private fun handleAudioFocusLost(lostFocusToken: Long) {
+        scope.launch {
+            val shouldPause = synchronized(stateLock) {
+                if (focusSessionId != lostFocusToken) {
+                    false
+                } else {
+                    hasAudioFocus = false
+                    true
+                }
+            }
+            if (!shouldPause) return@launch
+            stopActiveEnginesInternal(clearUi = false)
+            _state.update {
+                it.copy(
+                    isListening = false,
+                    rmsNormalized = 0f,
+                    errorMessage = AndroidSpeechService.AUDIO_FOCUS_LOST_MESSAGE
+                )
+            }
+        }
+    }
+
+    private fun abandonAudioFocusIfOwned() {
+        val shouldAbandon = synchronized(stateLock) {
+            abandonAudioFocusLocked()
+        }
+        if (shouldAbandon) {
+            audioFocusController.abandonFocus()
+        }
+    }
+
+    private fun abandonAudioFocusLocked(): Boolean {
+        return if (hasAudioFocus) {
+            hasAudioFocus = false
+            focusSessionId += 1L
+            true
+        } else {
+            false
+        }
+    }
+
     private fun stopActiveEnginesInternal(clearUi: Boolean) {
         sessionJob?.cancel()
         sessionJob = null
@@ -1147,7 +1435,8 @@ class HybridSpeechService internal constructor(
 
         val captureToRelease: PcmAudioCapture?
         val socketToClose: WebSocket?
-        val pendingCommit: kotlinx.coroutines.CompletableDeferred<Unit>?
+        val pendingCommit: CompletableDeferred<Unit>?
+        val shouldAbandonFocus: Boolean
 
         synchronized(stateLock) {
             activeSessionId += 1L
@@ -1163,13 +1452,21 @@ class HybridSpeechService internal constructor(
             activeAudioCapture = null
             socketToClose = activeWebSocket
             activeWebSocket = null
+            shouldAbandonFocus = abandonAudioFocusLocked()
         }
 
         pendingCommit?.cancel()
-        captureToRelease?.stopAndRelease()
-        try {
-            socketToClose?.close(1000, "Client cancelled")
-        } catch (_: Exception) {
+        if (captureToRelease != null || socketToClose != null) {
+            teardownScope.launch {
+                captureToRelease?.stopAndRelease()
+                try {
+                    socketToClose?.close(1000, "Client cancelled")
+                } catch (_: Exception) {
+                }
+            }
+        }
+        if (shouldAbandonFocus) {
+            audioFocusController.abandonFocus()
         }
         nativeFallback.cancel()
 
@@ -1224,7 +1521,8 @@ class HybridSpeechService internal constructor(
         if (s.isEmpty() || s[0] != '{') return null
         var idx = 1
         val len = s.length
-        val result = HashMap<String, String>()
+        val result = HashMap<String, String>(4)
+        val scratchSb = StringBuilder(128)
 
         fun skipWs() {
             while (idx < len && s[idx].isWhitespace()) idx++
@@ -1233,47 +1531,66 @@ class HybridSpeechService internal constructor(
         fun readString(): String? {
             if (idx >= len || s[idx] != '"') return null
             idx++
-            val sb = StringBuilder()
+            scratchSb.setLength(0)
             while (idx < len) {
                 val ch = s[idx++]
                 when (ch) {
-                    '"' -> return sb.toString()
+                    '"' -> return scratchSb.toString()
                     '\\' -> {
                         if (idx >= len) return null
                         when (val esc = s[idx++]) {
-                            '"' -> sb.append('"')
-                            '\\' -> sb.append('\\')
-                            '/' -> sb.append('/')
-                            'b' -> sb.append('\b')
-                            'f' -> sb.append('\u000C')
-                            'n' -> sb.append('\n')
-                            'r' -> sb.append('\r')
-                            't' -> sb.append('\t')
+                            '"' -> scratchSb.append('"')
+                            '\\' -> scratchSb.append('\\')
+                            '/' -> scratchSb.append('/')
+                            'b' -> scratchSb.append('\b')
+                            'f' -> scratchSb.append('\u000C')
+                            'n' -> scratchSb.append('\n')
+                            'r' -> scratchSb.append('\r')
+                            't' -> scratchSb.append('\t')
                             'u' -> {
                                 if (idx + 4 > len) return null
                                 val code = s.substring(idx, idx + 4).toIntOrNull(16) ?: return null
-                                sb.append(code.toChar())
+                                scratchSb.append(code.toChar())
                                 idx += 4
                             }
-                            else -> sb.append(esc)
+                            else -> scratchSb.append(esc)
                         }
                     }
-                    else -> sb.append(ch)
+                    else -> scratchSb.append(ch)
                 }
             }
             return null
+        }
+
+        fun skipString(): Boolean {
+            if (idx >= len || s[idx] != '"') return false
+            idx++
+            while (idx < len) {
+                when (s[idx++]) {
+                    '"' -> return true
+                    '\\' -> {
+                        if (idx >= len) return false
+                        val esc = s[idx++]
+                        if (esc == 'u') {
+                            if (idx + 4 > len) return false
+                            idx += 4
+                        }
+                    }
+                }
+            }
+            return false
         }
 
         fun skipValue(): Boolean {
             skipWs()
             if (idx >= len) return false
             return when (s[idx]) {
-                '"' -> readString() != null
+                '"' -> skipString()
                 '{', '[' -> {
                     var depth = 0
                     while (idx < len) {
                         when (s[idx]) {
-                            '"' -> if (readString() == null) return false
+                            '"' -> if (!skipString()) return false
                             '{', '[' -> {
                                 depth++
                                 idx++
@@ -1326,38 +1643,50 @@ class HybridSpeechService internal constructor(
         return null
     }
 
-    private fun encodeBase64(bytes: ByteArray): String {
-        return try {
-            Base64.encodeToString(bytes, Base64.NO_WRAP)
-        } catch (_: Throwable) {
-            encodeBase64PureKotlin(bytes)
-        }
-    }
-
-    private fun encodeBase64PureKotlin(bytes: ByteArray): String {
-        if (bytes.isEmpty()) return ""
-        val table = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-        val out = StringBuilder(((bytes.size + 2) / 3) * 4)
-        var i = 0
-        while (i < bytes.size) {
-            val b0 = bytes[i].toInt() and 0xFF
-            val hasB1 = i + 1 < bytes.size
-            val b1 = if (hasB1) bytes[i + 1].toInt() and 0xFF else 0
-            val hasB2 = i + 2 < bytes.size
-            val b2 = if (hasB2) bytes[i + 2].toInt() and 0xFF else 0
-            val triple = (b0 shl 16) or (b1 shl 8) or b2
-            out.append(table[(triple ushr 18) and 0x3F])
-            out.append(table[(triple ushr 12) and 0x3F])
-            out.append(if (hasB1) table[(triple ushr 6) and 0x3F] else '=')
-            out.append(if (hasB2) table[triple and 0x3F] else '=')
-            i += 3
-        }
-        return out.toString()
-    }
-
     companion object {
         private const val TAG = "HybridSpeechService"
+        private const val BASE64_TABLE =
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
         const val DEFAULT_COMMIT_TIMEOUT_MS = 1_500L
+
+        internal fun formatPcmChunkFrameInto(
+            shortBuffer: ShortArray,
+            shortCount: Int,
+            pcmBytesScratch: ByteArray,
+            sampleRate: Int,
+            out: StringBuilder
+        ) {
+            var byteIndex = 0
+            for (i in 0 until shortCount) {
+                val sample = shortBuffer[i].toInt()
+                pcmBytesScratch[byteIndex++] = (sample and 0xFF).toByte()
+                pcmBytesScratch[byteIndex++] = ((sample ushr 8) and 0xFF).toByte()
+            }
+            out.setLength(0)
+            out.append("""{"message_type":"input_audio_chunk","audio_base_64":"""")
+            encodeBase64Into(pcmBytesScratch, byteIndex, out)
+            out.append("""","commit":false,"sample_rate":""")
+            out.append(sampleRate)
+            out.append('}')
+        }
+
+        internal fun encodeBase64Into(bytes: ByteArray, length: Int, out: StringBuilder) {
+            if (length <= 0) return
+            var i = 0
+            while (i < length) {
+                val b0 = bytes[i].toInt() and 0xFF
+                val hasB1 = i + 1 < length
+                val b1 = if (hasB1) bytes[i + 1].toInt() and 0xFF else 0
+                val hasB2 = i + 2 < length
+                val b2 = if (hasB2) bytes[i + 2].toInt() and 0xFF else 0
+                val triple = (b0 shl 16) or (b1 shl 8) or b2
+                out.append(BASE64_TABLE[(triple ushr 18) and 0x3F])
+                out.append(BASE64_TABLE[(triple ushr 12) and 0x3F])
+                out.append(if (hasB1) BASE64_TABLE[(triple ushr 6) and 0x3F] else '=')
+                out.append(if (hasB2) BASE64_TABLE[triple and 0x3F] else '=')
+                i += 3
+            }
+        }
 
         fun calculatePcmRmsNormalized(buffer: ShortArray, count: Int): Float {
             if (count <= 0) return 0f

@@ -3,7 +3,10 @@ package com.example
 import android.content.Context
 import android.content.Intent
 import androidx.lifecycle.ViewModelProvider
+import androidx.startup.AppInitializer
 import androidx.test.core.app.ApplicationProvider
+import androidx.work.WorkManager
+import androidx.work.WorkManagerInitializer
 import com.example.auth.AuthSessionProvider
 import com.example.auth.AuthenticatedUser
 import com.example.auth.MobAuthState
@@ -51,9 +54,11 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -70,6 +75,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import java.io.File
 import java.util.concurrent.Executors
@@ -142,9 +148,13 @@ class Stage44Batch1RegressionTest {
             convRepo.addMessage(
                 ChatMessage("m1", convId, MessageSender.USER, "Check blood pressure", InteractionMode.CONVERSATION, null, 100L)
             )
+            dao.fullReadThreadNames.clear()
 
             withContext(mainDispatcher) {
-                assertTrue(Thread.currentThread().name == "test-main-thread")
+                assertTrue(
+                    "Expected test-main-thread, was ${Thread.currentThread().name}",
+                    Thread.currentThread().name.startsWith("test-main-thread")
+                )
                 // 1. Lightweight estimate uses SQL aggregate on IO dispatcher and never calls full-snapshot reads
                 val beforeFullConvCalls = dao.getAllConversationsCalls.get()
                 val beforeFullMsgCalls = dao.getAllMessagesCalls.get()
@@ -153,7 +163,7 @@ class Stage44Batch1RegressionTest {
                 assertEquals(1, dao.estimateRowCalls.get())
                 assertEquals(beforeFullConvCalls, dao.getAllConversationsCalls.get())
                 assertEquals(beforeFullMsgCalls, dao.getAllMessagesCalls.get())
-                assertTrue(dao.estimateThreadNames.all { it == "test-io-thread" })
+                assertTrue(dao.estimateThreadNames.all { it.startsWith("test-io-thread") })
 
                 // 2. Passphrase setup, manual backup, prepareRestore, confirmRestore all succeed without blocking Main
                 assertTrue(backupRepo.connectGoogleDrive() is DriveAuthOutcome.Authorized)
@@ -165,14 +175,21 @@ class Stage44Batch1RegressionTest {
                 val entry = backupRepo.performManualBackup().getOrThrow()
                 assertTrue("performManualBackup must dispatch encryption/JSON onto cpuDispatcher", cpuDispatchCount.get() > dispatchesBeforeBackup)
                 seenCryptoThreads += dao.fullReadThreadNames
-                assertTrue(seenCryptoThreads.all { it == "test-io-thread" })
+                assertTrue("Expected DAO reads during backup", seenCryptoThreads.isNotEmpty())
+                assertTrue(
+                    "Expected all backup DAO reads on test-io-thread, was $seenCryptoThreads",
+                    seenCryptoThreads.all { it.startsWith("test-io-thread") }
+                )
 
                 val dispatchesBeforeRestore = cpuDispatchCount.get()
                 val preview = backupRepo.prepareRestore(entry, "StrongPass123!").getOrThrow()
                 assertTrue("prepareRestore must dispatch decryption onto cpuDispatcher", cpuDispatchCount.get() > dispatchesBeforeRestore)
                 assertEquals(1, preview.payload.conversations.size)
                 assertTrue(backupRepo.confirmRestore(RestoreConflictMode.MERGE_KEEP_LOCAL).isSuccess)
-                assertEquals("test-main-thread", Thread.currentThread().name)
+                assertTrue(
+                    "Expected test-main-thread, was ${Thread.currentThread().name}",
+                    Thread.currentThread().name.startsWith("test-main-thread")
+                )
             }
         } finally {
             Dispatchers.resetMain()
@@ -217,34 +234,39 @@ class Stage44Batch1RegressionTest {
             authSessionProvider = auth
         )
 
-        withTimeout(5_000L) {
-            while (viewModel.uiState.value.authState.uid != "uid-msg") {
-                delay(10L)
+        val collectJob = launch { viewModel.uiState.collect() }
+        try {
+            withTimeout(5_000L) {
+                while (viewModel.uiState.value.authState.uid != "uid-msg") {
+                    delay(10L)
+                }
             }
-        }
-        val estimatesAfterStartup = dao.estimateRowCalls.get()
+            val estimatesAfterStartup = dao.estimateRowCalls.get()
 
-        viewModel.onDraftChanged("First chat prompt")
-        viewModel.submitDraftMessage()
-        withTimeout(5_000L) {
-            while (viewModel.uiState.value.isSending || viewModel.uiState.value.messages.size < 2) {
-                delay(10L)
+            viewModel.onDraftChanged("First chat prompt")
+            viewModel.submitDraftMessage()
+            withTimeout(5_000L) {
+                while (viewModel.uiState.value.isSending || viewModel.uiState.value.messages.size < 2) {
+                    delay(10L)
+                }
             }
-        }
 
-        viewModel.onDraftChanged("Second chat prompt")
-        viewModel.submitDraftMessage()
-        withTimeout(5_000L) {
-            while (viewModel.uiState.value.isSending || viewModel.uiState.value.messages.size < 4) {
-                delay(10L)
+            viewModel.onDraftChanged("Second chat prompt")
+            viewModel.submitDraftMessage()
+            withTimeout(5_000L) {
+                while (viewModel.uiState.value.isSending || viewModel.uiState.value.messages.size < 4) {
+                    delay(10L)
+                }
             }
-        }
 
-        assertEquals(
-            "Chat messages must not recompute backup estimate on every turn",
-            estimatesAfterStartup,
-            dao.estimateRowCalls.get()
-        )
+            assertEquals(
+                "Chat messages must not recompute backup estimate on every turn",
+                estimatesAfterStartup,
+                dao.estimateRowCalls.get()
+            )
+        } finally {
+            collectJob.cancel()
+        }
     }
 
     @Test
@@ -267,30 +289,40 @@ class Stage44Batch1RegressionTest {
             writeBytes(ByteArray(2048) { 0x1A })
         }
 
+        if (!WorkManager.isInitialized()) {
+            AppInitializer.getInstance(context).initializeComponent(WorkManagerInitializer::class.java)
+        }
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
-        val activity1 = controller.get()
-        val vm1 = ViewModelProvider(activity1)[MobViewModel::class.java]
-        val client1 = container.voiceGatewayOkHttpClient
-        val db1 = container.database
+        var standaloneMgr: AndroidVoiceSampleManager? = null
+        try {
+            val activity1 = controller.get()
+            val vm1 = ViewModelProvider(activity1)[MobViewModel::class.java]
+            val client1 = container.voiceGatewayOkHttpClient
+            val db1 = container.database
 
-        assertTrue("Staged file must survive Activity launch", stagedFile.exists())
+            assertTrue("Staged file must survive Activity launch", stagedFile.exists())
 
-        // Simulate configuration change (rotation / dark mode / foldable posture)
-        controller.configurationChange()
-        val activity2 = controller.get()
-        val vm2 = ViewModelProvider(activity2)[MobViewModel::class.java]
+            // Simulate configuration change (rotation / dark mode / foldable posture)
+            controller.configurationChange()
+            val activity2 = controller.get()
+            val vm2 = ViewModelProvider(activity2)[MobViewModel::class.java]
 
-        assertSame("Retained MobViewModel must remain identical across configuration changes", vm1, vm2)
-        assertSame("Shared OkHttpClient must remain singleton across configuration changes", client1, container.voiceGatewayOkHttpClient)
-        assertSame("Shared Room database must remain singleton across configuration changes", db1, container.database)
-        assertTrue("Staged voice sample must NOT be deleted during configuration change", stagedFile.exists())
+            assertSame("Retained MobViewModel must remain identical across configuration changes", vm1, vm2)
+            assertSame("Shared OkHttpClient must remain singleton across configuration changes", client1, container.voiceGatewayOkHttpClient)
+            assertSame("Shared Room database must remain singleton across configuration changes", db1, container.database)
+            assertTrue("Staged voice sample must NOT be deleted during configuration change", stagedFile.exists())
 
-        // Direct construction of AndroidVoiceSampleManager must also never delete existing temp samples in init
-        val standaloneMgr = AndroidVoiceSampleManager(context)
-        assertTrue("AndroidVoiceSampleManager init must not delete staged temp samples", stagedFile.exists())
-
-        standaloneMgr.release()
-        controller.pause().stop().destroy()
+            // Direct construction of AndroidVoiceSampleManager must also never delete existing temp samples in init
+            standaloneMgr = AndroidVoiceSampleManager(context)
+            assertTrue("AndroidVoiceSampleManager init must not delete staged temp samples", stagedFile.exists())
+        } finally {
+            standaloneMgr?.release()
+            runCatching {
+                controller.get().findViewById<android.view.ViewGroup>(android.R.id.content)?.removeAllViews()
+            }
+            controller.pause().stop().destroy()
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        }
     }
 
     private class TrackingBackupDao : ConversationDao {
@@ -315,6 +347,11 @@ class Stage44Batch1RegressionTest {
                 totalMessageChars = msgs.sumOf { it.content.length.toLong() }
             )
         }
+
+        override fun observeConversationCount(ownerUid: String): Flow<Int> =
+            conversations.map { list ->
+                if (ownerUid.isBlank()) 0 else list.count { it.ownerUid == ownerUid }
+            }
 
         override fun observeConversationsWithPreview(ownerUid: String): Flow<List<ConversationWithPreviewRow>> =
             conversations.map { list ->

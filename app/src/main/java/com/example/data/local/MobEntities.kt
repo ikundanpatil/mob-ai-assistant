@@ -8,7 +8,10 @@ import androidx.room.PrimaryKey
 
 @Entity(
     tableName = "conversations",
-    indices = [Index(value = ["ownerUid"])]
+    indices = [
+        Index(value = ["ownerUid"]),
+        Index(value = ["ownerUid", "updatedAt"])
+    ]
 )
 data class ConversationEntity(
     @PrimaryKey val id: String,
@@ -31,7 +34,9 @@ data class ConversationEntity(
     ],
     indices = [
         Index(value = ["conversationId"]),
-        Index(value = ["ownerUid"])
+        Index(value = ["ownerUid"]),
+        Index(value = ["conversationId", "ownerUid", "timestamp"]),
+        Index(value = ["ownerUid", "timestamp"])
     ]
 )
 data class MessageEntity(

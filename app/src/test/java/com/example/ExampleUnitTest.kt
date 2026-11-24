@@ -79,7 +79,12 @@ class ExampleUnitTest {
     }
 
     private fun testRepo(dao: ConversationDao = FakeConversationDao()): ConversationRepository =
-        ConversationRepository(dao, LocalCryptoManager.createInMemoryForTesting())
+        ConversationRepository(
+            dao = dao,
+            cryptoManager = LocalCryptoManager.createInMemoryForTesting(),
+            cpuDispatcher = testDispatcher,
+            ioDispatcher = testDispatcher
+        )
 
     @Test
     fun `submitting message transitions through thinking to conversation and saves messages`() = runTest(testDispatcher) {
@@ -657,6 +662,11 @@ class ExampleUnitTest {
         private val messages = MutableStateFlow<List<MessageEntity>>(emptyList())
 
         fun savedConversationCount(): Int = conversations.value.size
+
+        override fun observeConversationCount(ownerUid: String): Flow<Int> =
+            conversations.map { list ->
+                if (ownerUid.isBlank()) 0 else list.count { it.ownerUid == ownerUid }
+            }
 
         override fun observeConversationsWithPreview(ownerUid: String): Flow<List<ConversationWithPreviewRow>> =
             combineRows(ownerUid, "")

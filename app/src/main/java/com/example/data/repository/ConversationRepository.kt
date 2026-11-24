@@ -19,8 +19,10 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import java.util.UUID
@@ -48,20 +50,32 @@ class ConversationRepository(
 
     fun currentActiveOwner(): String? = activeOwnerUidFlow.value
 
+    fun observeConversationCount(): Flow<Int> =
+        activeOwnerUidFlow.flatMapLatest { uid ->
+            if (uid.isNullOrBlank()) {
+                flowOf(0)
+            } else {
+                dao.observeConversationCount(uid).flowOn(ioDispatcher)
+            }
+        }.distinctUntilChanged()
+
     fun observeConversations(searchQuery: String = ""): Flow<List<ConversationSummary>> {
         val trimmed = searchQuery.trim()
         return activeOwnerUidFlow.flatMapLatest { uid ->
             if (uid.isNullOrBlank()) {
                 flowOf(emptyList())
             } else if (trimmed.isEmpty()) {
-                dao.observeConversationsWithPreview(uid).map { rows ->
-                    rows.filter { it.ownerUid == uid && it.ownerUid.isNotBlank() }
-                        .map { it.toDecryptedSummary() }
-                }
+                dao.observeConversationsWithPreview(uid)
+                    .flowOn(ioDispatcher)
+                    .map { rows ->
+                        rows.filter { it.ownerUid == uid && it.ownerUid.isNotBlank() }
+                            .map { it.toDecryptedSummary() }
+                    }
+                    .flowOn(cpuDispatcher)
             } else {
                 combine(
-                    dao.observeConversationsWithPreview(uid),
-                    dao.observeAllMessages(uid)
+                    dao.observeConversationsWithPreview(uid).flowOn(ioDispatcher),
+                    dao.observeAllMessages(uid).flowOn(ioDispatcher)
                 ) { rows, allMessages ->
                     val messagesByConversation = allMessages
                         .filter { it.ownerUid == uid && it.ownerUid.isNotBlank() }
@@ -80,7 +94,7 @@ class ConversationRepository(
                             }
                             if (titleMatches || previewMatches || anyMessageMatches) summary else null
                         }
-                }
+                }.flowOn(cpuDispatcher)
             }
         }
     }
@@ -91,10 +105,13 @@ class ConversationRepository(
             if (uid.isNullOrBlank()) {
                 flowOf(emptyList())
             } else {
-                dao.observeMessages(uid, conversationId).map { list ->
-                    list.filter { it.ownerUid == uid && it.ownerUid.isNotBlank() }
-                        .map { it.toDomain() }
-                }
+                dao.observeMessages(uid, conversationId)
+                    .flowOn(ioDispatcher)
+                    .map { list ->
+                        list.filter { it.ownerUid == uid && it.ownerUid.isNotBlank() }
+                            .map { it.toDomain() }
+                    }
+                    .flowOn(cpuDispatcher)
             }
         }
     }

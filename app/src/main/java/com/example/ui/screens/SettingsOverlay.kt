@@ -111,6 +111,8 @@ import com.example.viewmodel.BackupUiState
 import com.example.viewmodel.PersonalVoiceUiState
 import com.example.viewmodel.VoiceCloningUiState
 
+import kotlinx.coroutines.flow.StateFlow
+
 @Composable
 fun SettingsOverlay(
     preferences: UserPreferences,
@@ -177,7 +179,8 @@ fun SettingsOverlay(
     onDisconnectGoogleDrive: (Boolean) -> Unit,
     onClearBackupOperationState: () -> Unit,
     onDismiss: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    voiceRecordingElapsedMsFlow: StateFlow<Long>? = null
 ) {
     var activeSubPage by remember(initialSubPage) { mutableStateOf(initialSubPage) }
 
@@ -491,7 +494,8 @@ fun SettingsOverlay(
             onStopSamplePlayback = onStopVoiceCloneSamplePlayback,
             onClearError = onClearVoiceCloneError,
             onSubmit = onSubmitVoiceClone,
-            onDismiss = onCloseVoiceCloning
+            onDismiss = onCloseVoiceCloning,
+            recordingElapsedMsFlow = voiceRecordingElapsedMsFlow
         )
     }
 

@@ -31,10 +31,12 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -72,7 +74,9 @@ import kotlinx.coroutines.launch
 
 @Composable
 fun MobApp(viewModel: MobViewModel) {
-    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val uiStateState = viewModel.uiState.collectAsStateWithLifecycle()
+    val uiState = uiStateState.value
+    val latestUiState by rememberUpdatedState(uiState)
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     val haptic = LocalHapticFeedback.current
@@ -83,14 +87,18 @@ fun MobApp(viewModel: MobViewModel) {
     var initialSettingsSubPage by remember { mutableStateOf<SettingsSubPage?>(null) }
     var showSplash by rememberSaveable { mutableStateOf(true) }
 
-    val openSettingsAt: (SettingsSubPage?) -> Unit = { subPage ->
-        initialSettingsSubPage = subPage
-        viewModel.openSettingsOverlay()
+    val openSettingsAt: (SettingsSubPage?) -> Unit = remember(viewModel) {
+        { subPage ->
+            initialSettingsSubPage = subPage
+            viewModel.openSettingsOverlay()
+        }
     }
 
-    val triggerHaptic: () -> Unit = {
-        if (uiState.preferences.hapticsEnabled) {
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+    val triggerHaptic: () -> Unit = remember(haptic) {
+        {
+            if (latestUiState.preferences.hapticsEnabled) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
         }
     }
 
@@ -120,22 +128,49 @@ fun MobApp(viewModel: MobViewModel) {
         }
     }
 
-    val requestOrStartListening: () -> Unit = {
-        focusManager.clearFocus()
-        triggerHaptic()
-        if (uiState.overlayState == InteractionOverlayState.LISTENING) {
-            viewModel.stopListeningAndSubmit()
-        } else {
-            val granted = ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.RECORD_AUDIO
-            ) == PackageManager.PERMISSION_GRANTED
-            if (granted) {
-                viewModel.startVoiceListening()
+    val requestOrStartListening: () -> Unit = remember(
+        context,
+        focusManager,
+        viewModel,
+        audioPermissionLauncher,
+        triggerHaptic
+    ) {
+        {
+            focusManager.clearFocus()
+            triggerHaptic()
+            if (latestUiState.overlayState == InteractionOverlayState.LISTENING) {
+                viewModel.stopListeningAndSubmit()
             } else {
-                audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                val granted = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.RECORD_AUDIO
+                ) == PackageManager.PERMISSION_GRANTED
+                if (granted) {
+                    viewModel.startVoiceListening()
+                } else {
+                    audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                }
             }
         }
+    }
+
+    val selectDestination: (MobDestination) -> Unit = remember(viewModel, triggerHaptic) {
+        { dest ->
+            triggerHaptic()
+            viewModel.navigateTo(dest)
+        }
+    }
+    val navigateHome: () -> Unit = remember(viewModel) {
+        { viewModel.navigateTo(MobDestination.HOME) }
+    }
+    val retryLastFailedPrompt: () -> Unit = remember(viewModel) {
+        { viewModel.retryLastFailedPrompt() }
+    }
+    val dismissError: () -> Unit = remember(viewModel) {
+        { viewModel.dismissError() }
+    }
+    val cancelActiveOverlay: () -> Unit = remember(viewModel) {
+        { viewModel.cancelActiveOverlay() }
     }
 
     LaunchedEffect(uiState.destination) {
@@ -152,12 +187,22 @@ fun MobApp(viewModel: MobViewModel) {
         }
     }
 
-    val isHistorySubScreen = uiState.destination == MobDestination.HISTORY
+    val isHistorySubScreen by remember {
+        derivedStateOf { uiStateState.value.destination == MobDestination.HISTORY }
+    }
+    val showInputBar by remember {
+        derivedStateOf {
+            uiStateState.value.destination == MobDestination.CONVERSATION ||
+                uiStateState.value.overlayState != InteractionOverlayState.NONE
+        }
+    }
 
     MobTheme(textScaleFactor = uiState.preferences.textScale.factor) {
         MobBackground {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                val isWideScreen = maxWidth >= 600.dp
+                val isWideScreen by remember(maxWidth) {
+                    derivedStateOf { maxWidth >= 600.dp }
+                }
 
                 Scaffold(
                     containerColor = MobBackgroundBlack,
@@ -172,10 +217,7 @@ fun MobApp(viewModel: MobViewModel) {
                         if (!isWideScreen && !uiState.showSettingsOverlay && !isHistorySubScreen) {
                             MobBottomNavigationBar(
                                 currentDestination = uiState.destination,
-                                onSelectDestination = { dest ->
-                                    triggerHaptic()
-                                    viewModel.navigateTo(dest)
-                                }
+                                onSelectDestination = selectDestination
                             )
                         }
                     }
@@ -189,10 +231,7 @@ fun MobApp(viewModel: MobViewModel) {
                         if (isWideScreen && !uiState.showSettingsOverlay && !isHistorySubScreen) {
                             MobSideNavigationRail(
                                 currentDestination = uiState.destination,
-                                onSelectDestination = { dest ->
-                                    triggerHaptic()
-                                    viewModel.navigateTo(dest)
-                                },
+                                onSelectDestination = selectDestination,
                                 modifier = Modifier.fillMaxHeight()
                             )
                         }
@@ -207,19 +246,20 @@ fun MobApp(viewModel: MobViewModel) {
                         ) {
                             if (!isHistorySubScreen) {
                                 MobNavbar(
-                                    onLogoClick = {
-                                        triggerHaptic()
-                                        viewModel.navigateTo(MobDestination.HOME)
+                                    onLogoClick = remember(viewModel, triggerHaptic) {
+                                        {
+                                            triggerHaptic()
+                                            viewModel.navigateTo(MobDestination.HOME)
+                                        }
                                     },
-                                    onSettingsClick = {
-                                        triggerHaptic()
-                                        openSettingsAt(null)
+                                    onSettingsClick = remember(openSettingsAt, triggerHaptic) {
+                                        {
+                                            triggerHaptic()
+                                            openSettingsAt(null)
+                                        }
                                     }
                                 )
                             }
-
-                            val showInputBar = uiState.destination == MobDestination.CONVERSATION ||
-                                uiState.overlayState != InteractionOverlayState.NONE
 
                             Box(
                                 modifier = Modifier
@@ -246,22 +286,28 @@ fun MobApp(viewModel: MobViewModel) {
                                             hasRetryablePrompt = uiState.lastFailedPrompt != null,
                                             micPermissionDeniedBanner = uiState.micPermissionDeniedBanner,
                                             highContrastBorders = uiState.preferences.highContrastBorders,
-                                            onOpenChat = {
-                                                triggerHaptic()
-                                                viewModel.navigateTo(MobDestination.CONVERSATION)
+                                            onOpenChat = remember(viewModel, triggerHaptic) {
+                                                {
+                                                    triggerHaptic()
+                                                    viewModel.navigateTo(MobDestination.CONVERSATION)
+                                                }
                                             },
                                             onStartVoice = requestOrStartListening,
-                                            onOpenPersonalVoice = {
-                                                triggerHaptic()
-                                                openSettingsAt(SettingsSubPage.PERSONAL_VOICE)
+                                            onOpenPersonalVoice = remember(openSettingsAt, triggerHaptic) {
+                                                {
+                                                    triggerHaptic()
+                                                    openSettingsAt(SettingsSubPage.PERSONAL_VOICE)
+                                                }
                                             },
-                                            onOpenHistory = {
-                                                triggerHaptic()
-                                                viewModel.navigateTo(MobDestination.HISTORY)
+                                            onOpenHistory = remember(viewModel, triggerHaptic) {
+                                                {
+                                                    triggerHaptic()
+                                                    viewModel.navigateTo(MobDestination.HISTORY)
+                                                }
                                             },
-                                            onRetry = { viewModel.retryLastFailedPrompt() },
-                                            onDismissError = { viewModel.dismissError() },
-                                            onDismissMicBanner = { viewModel.dismissMicPermissionBanner() }
+                                            onRetry = retryLastFailedPrompt,
+                                            onDismissError = dismissError,
+                                            onDismissMicBanner = viewModel::dismissMicPermissionBanner
                                         )
                                     }
 
@@ -274,38 +320,45 @@ fun MobApp(viewModel: MobViewModel) {
                                             errorMessage = uiState.errorMessage,
                                             hasRetryablePrompt = uiState.lastFailedPrompt != null,
                                             highContrastBorders = uiState.preferences.highContrastBorders,
-                                            onRepeatOrSpeakClick = { text, messageId ->
-                                                if (uiState.voiceOutputState.canRepeat &&
-                                                    uiState.voiceOutputState.lastSpokenMessageId == messageId
-                                                ) {
-                                                    viewModel.repeatLastSpoken(
-                                                        fallbackText = text,
-                                                        messageId = messageId
-                                                    )
-                                                } else {
-                                                    viewModel.speakMessage(text, messageId = messageId)
+                                            onRepeatOrSpeakClick = remember(viewModel) {
+                                                { text, messageId ->
+                                                    val voiceOut = latestUiState.voiceOutputState
+                                                    if (voiceOut.canRepeat &&
+                                                        voiceOut.lastSpokenMessageId == messageId
+                                                    ) {
+                                                        viewModel.repeatLastSpoken(
+                                                            fallbackText = text,
+                                                            messageId = messageId
+                                                        )
+                                                    } else {
+                                                        viewModel.speakMessage(text, messageId = messageId)
+                                                    }
                                                 }
                                             },
-                                            onStopSpeakingClick = { viewModel.stopSpeaking() },
-                                            onDismissVoiceNotice = { viewModel.dismissError() },
-                                            onExecuteDeviceAction = { action ->
-                                                val launched = DeviceActionExecutor.execute(context, action)
-                                                if (!launched) {
-                                                    coroutineScope.launch {
-                                                        snackbarHostState.showSnackbar(
-                                                            context.getString(R.string.open_action_fallback)
-                                                        )
+                                            onStopSpeakingClick = viewModel::stopSpeaking,
+                                            onDismissVoiceNotice = dismissError,
+                                            onExecuteDeviceAction = remember(context, coroutineScope, snackbarHostState) {
+                                                { action ->
+                                                    val launched = DeviceActionExecutor.execute(context, action)
+                                                    if (!launched) {
+                                                        coroutineScope.launch {
+                                                            snackbarHostState.showSnackbar(
+                                                                context.getString(R.string.open_action_fallback)
+                                                            )
+                                                        }
                                                     }
                                                 }
                                             },
                                             onStartVoice = requestOrStartListening,
-                                            onNewChat = {
-                                                triggerHaptic()
-                                                viewModel.startNewConversation(goToHome = false)
+                                            onNewChat = remember(viewModel, triggerHaptic) {
+                                                {
+                                                    triggerHaptic()
+                                                    viewModel.startNewConversation(goToHome = false)
+                                                }
                                             },
-                                            onRetry = { viewModel.retryLastFailedPrompt() },
-                                            onDismissError = { viewModel.dismissError() },
-                                            onGoHome = { viewModel.navigateTo(MobDestination.HOME) }
+                                            onRetry = retryLastFailedPrompt,
+                                            onDismissError = dismissError,
+                                            onGoHome = navigateHome
                                         )
                                     }
 
@@ -314,27 +367,37 @@ fun MobApp(viewModel: MobViewModel) {
                                             preferences = uiState.preferences,
                                             authState = uiState.authState,
                                             highContrastBorders = uiState.preferences.highContrastBorders,
-                                            onOpenMobAccount = {
-                                                triggerHaptic()
-                                                openSettingsAt(SettingsSubPage.MOB_ACCOUNT)
+                                            onOpenMobAccount = remember(openSettingsAt, triggerHaptic) {
+                                                {
+                                                    triggerHaptic()
+                                                    openSettingsAt(SettingsSubPage.MOB_ACCOUNT)
+                                                }
                                             },
-                                            onOpenEditProfile = {
-                                                triggerHaptic()
-                                                openSettingsAt(SettingsSubPage.EDIT_PROFILE)
+                                            onOpenEditProfile = remember(openSettingsAt, triggerHaptic) {
+                                                {
+                                                    triggerHaptic()
+                                                    openSettingsAt(SettingsSubPage.EDIT_PROFILE)
+                                                }
                                             },
-                                            onOpenGoogleAccount = {
-                                                triggerHaptic()
-                                                openSettingsAt(SettingsSubPage.GOOGLE_ACCOUNT)
+                                            onOpenGoogleAccount = remember(openSettingsAt, triggerHaptic) {
+                                                {
+                                                    triggerHaptic()
+                                                    openSettingsAt(SettingsSubPage.GOOGLE_ACCOUNT)
+                                                }
                                             },
-                                            onOpenAccountPrivacy = {
-                                                triggerHaptic()
-                                                openSettingsAt(SettingsSubPage.ACCOUNT_PRIVACY)
+                                            onOpenAccountPrivacy = remember(openSettingsAt, triggerHaptic) {
+                                                {
+                                                    triggerHaptic()
+                                                    openSettingsAt(SettingsSubPage.ACCOUNT_PRIVACY)
+                                                }
                                             },
-                                            onOpenSettings = {
-                                                triggerHaptic()
-                                                openSettingsAt(null)
+                                            onOpenSettings = remember(openSettingsAt, triggerHaptic) {
+                                                {
+                                                    triggerHaptic()
+                                                    openSettingsAt(null)
+                                                }
                                             },
-                                            onBackToHome = { viewModel.navigateTo(MobDestination.HOME) }
+                                            onBackToHome = navigateHome
                                         )
                                     }
 
@@ -346,17 +409,21 @@ fun MobApp(viewModel: MobViewModel) {
                                             saveHistoryLocally = uiState.preferences.saveHistoryLocally,
                                             highContrastBorders = uiState.preferences.highContrastBorders,
                                             onSearchQueryChange = viewModel::onHistorySearchQueryChanged,
-                                            onSelectConversation = { id ->
-                                                triggerHaptic()
-                                                viewModel.openConversation(id)
+                                            onSelectConversation = remember(viewModel, triggerHaptic) {
+                                                { id ->
+                                                    triggerHaptic()
+                                                    viewModel.openConversation(id)
+                                                }
                                             },
                                             onDeleteConversation = viewModel::deleteConversation,
-                                            onNewConversation = {
-                                                triggerHaptic()
-                                                viewModel.startNewConversation(goToHome = false)
-                                                viewModel.navigateTo(MobDestination.CONVERSATION)
+                                            onNewConversation = remember(viewModel, triggerHaptic) {
+                                                {
+                                                    triggerHaptic()
+                                                    viewModel.startNewConversation(goToHome = false)
+                                                    viewModel.navigateTo(MobDestination.CONVERSATION)
+                                                }
                                             },
-                                            onBackToHome = { viewModel.navigateTo(MobDestination.HOME) },
+                                            onBackToHome = navigateHome,
                                             modifier = Modifier
                                                 .statusBarsPadding()
                                                 .navigationBarsPadding()
@@ -370,7 +437,8 @@ fun MobApp(viewModel: MobViewModel) {
                                         speechState = uiState.speechState,
                                         highContrastBorders = uiState.preferences.highContrastBorders,
                                         onRetryMic = requestOrStartListening,
-                                        onCancel = { viewModel.cancelActiveOverlay() }
+                                        onCancel = cancelActiveOverlay,
+                                        voiceRmsFlow = viewModel.voiceRmsFlow
                                     )
                                 }
                             }
@@ -383,15 +451,19 @@ fun MobApp(viewModel: MobViewModel) {
                                     micPermissionDenied = uiState.micPermissionDeniedBanner,
                                     highContrastBorders = uiState.preferences.highContrastBorders,
                                     onDraftChange = viewModel::onDraftChanged,
-                                    onSubmit = {
-                                        focusManager.clearFocus()
-                                        triggerHaptic()
-                                        viewModel.submitDraftMessage()
+                                    onSubmit = remember(focusManager, viewModel, triggerHaptic) {
+                                        {
+                                            focusManager.clearFocus()
+                                            triggerHaptic()
+                                            viewModel.submitDraftMessage()
+                                        }
                                     },
                                     onMicClick = requestOrStartListening,
-                                    onCancelClick = {
-                                        triggerHaptic()
-                                        viewModel.cancelActiveOverlay()
+                                    onCancelClick = remember(viewModel, triggerHaptic) {
+                                        {
+                                            triggerHaptic()
+                                            viewModel.cancelActiveOverlay()
+                                        }
                                     },
                                     modifier = if (isWideScreen) Modifier.navigationBarsPadding() else Modifier
                                 )
@@ -411,8 +483,10 @@ fun MobApp(viewModel: MobViewModel) {
                         voiceCloningState = uiState.voiceCloningState,
                         initialSubPage = initialSettingsSubPage,
                         onUserNameChange = viewModel::setUserName,
-                        onSignInWithGoogle = {
-                            viewModel.signInWithGoogle(context.findActivity() ?: context)
+                        onSignInWithGoogle = remember(context, viewModel) {
+                            {
+                                viewModel.signInWithGoogle(context.findActivity() ?: context)
+                            }
                         },
                         onSignOut = viewModel::signOut,
                         onClearAuthError = viewModel::clearAuthError,
@@ -432,18 +506,20 @@ fun MobApp(viewModel: MobViewModel) {
                         onCancelVoiceCloneRecording = viewModel::cancelVoiceSampleRecording,
                         onVoiceCloneFileSelected = viewModel::onAudioFileSelected,
                         onVoiceCloneMicPermissionDenied = viewModel::onVoiceCloneMicPermissionDenied,
+                        onDiscardVoiceCloneSample = viewModel::discardStagedSample,
                         onPlayVoiceCloneSample = viewModel::playStagedVoiceSample,
                         onStopVoiceCloneSamplePlayback = viewModel::stopStagedVoiceSamplePlayback,
-                        onDiscardVoiceCloneSample = viewModel::discardStagedSample,
                         onClearVoiceCloneError = viewModel::clearVoiceCloningError,
                         onSubmitVoiceClone = viewModel::submitVoiceClone,
                         onRequestDeleteCustomVoice = viewModel::requestDeleteCustomVoice,
                         onConfirmDeleteCustomVoice = viewModel::confirmDeleteCustomVoice,
                         onDismissDeleteCustomVoice = viewModel::dismissDeleteCustomVoice,
-                        onOpenConversationHistory = {
-                            initialSettingsSubPage = null
-                            viewModel.closeSettingsOverlay()
-                            viewModel.navigateTo(MobDestination.HISTORY)
+                        onOpenConversationHistory = remember(viewModel) {
+                            {
+                                initialSettingsSubPage = null
+                                viewModel.closeSettingsOverlay()
+                                viewModel.navigateTo(MobDestination.HISTORY)
+                            }
                         },
                         onSelectMode = viewModel::setPreferredMode,
                         onToggleTts = viewModel::setTtsEnabled,
@@ -471,16 +547,19 @@ fun MobApp(viewModel: MobViewModel) {
                         onDeleteDriveBackup = viewModel::deleteDriveBackup,
                         onDisconnectGoogleDrive = viewModel::disconnectGoogleDrive,
                         onClearBackupOperationState = viewModel::clearBackupOperationState,
-                        onDismiss = {
-                            initialSettingsSubPage = null
-                            viewModel.closeSettingsOverlay()
-                        }
+                        onDismiss = remember(viewModel) {
+                            {
+                                initialSettingsSubPage = null
+                                viewModel.closeSettingsOverlay()
+                            }
+                        },
+                        voiceRecordingElapsedMsFlow = viewModel.voiceRecordingElapsedMsFlow
                     )
                 }
 
                 MobSplashScreen(
                     visible = showSplash,
-                    onFinished = { showSplash = false }
+                    onFinished = remember { { showSplash = false } }
                 )
             }
         }

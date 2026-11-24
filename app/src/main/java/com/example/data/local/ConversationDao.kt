@@ -36,6 +36,9 @@ interface ConversationDao {
     )
     suspend fun getBackupEstimateRow(ownerUid: String): BackupEstimateRow
 
+    @Query("SELECT COUNT(*) FROM conversations WHERE ownerUid = :ownerUid AND :ownerUid != ''")
+    fun observeConversationCount(ownerUid: String): Flow<Int>
+
     @Query(
         """
         SELECT c.id, c.title, c.createdAt, c.updatedAt, c.ownerUid,

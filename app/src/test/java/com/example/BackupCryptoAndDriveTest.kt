@@ -468,6 +468,11 @@ class BackupCryptoAndDriveTest {
             )
         }
 
+        override fun observeConversationCount(ownerUid: String): Flow<Int> =
+            conversations.map { list ->
+                if (ownerUid.isBlank()) 0 else list.count { it.ownerUid == ownerUid }
+            }
+
         override fun observeConversationsWithPreview(ownerUid: String): Flow<List<ConversationWithPreviewRow>> =
             conversations.map { list ->
                 list.filter { ownerUid.isNotBlank() && it.ownerUid == ownerUid }

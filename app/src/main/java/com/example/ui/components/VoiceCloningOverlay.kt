@@ -55,6 +55,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -66,6 +68,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.model.VoiceProfile
 import com.example.ui.theme.MobAccentLavender
@@ -79,6 +82,7 @@ import com.example.ui.theme.MobSurface
 import com.example.ui.theme.MobTextPrimary
 import com.example.ui.theme.MobTextSecondary
 import com.example.viewmodel.VoiceCloningUiState
+import kotlinx.coroutines.flow.StateFlow
 import java.util.Locale
 
 @Composable
@@ -99,7 +103,8 @@ fun VoiceCloningOverlay(
     onClearError: () -> Unit,
     onSubmit: () -> Unit,
     onDismiss: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    recordingElapsedMsFlow: StateFlow<Long>? = null
 ) {
     BackHandler(enabled = !state.isUploading, onBack = onDismiss)
 
@@ -318,12 +323,9 @@ fun VoiceCloningOverlay(
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = stringResource(
-                                        R.string.voice_clone_stop_record_btn,
-                                        formatDurationShort(state.recordingElapsedMs)
-                                    ),
-                                    style = MaterialTheme.typography.labelLarge
+                                RecordingElapsedTimerText(
+                                    fallbackElapsedMs = state.recordingElapsedMs,
+                                    elapsedMsFlow = recordingElapsedMsFlow
                                 )
                             }
 
@@ -711,4 +713,23 @@ private fun formatSampleBytes(bytes: Long): String {
     val kb = bytes / 1024.0
     if (kb < 1024.0) return String.format(Locale.US, "%.1f KB", kb)
     return String.format(Locale.US, "%.2f MB", kb / 1024.0)
+}
+
+@Composable
+private fun RecordingElapsedTimerText(
+    fallbackElapsedMs: Long,
+    elapsedMsFlow: StateFlow<Long>?
+) {
+    val elapsedMs by if (elapsedMsFlow != null) {
+        elapsedMsFlow.collectAsStateWithLifecycle()
+    } else {
+        rememberUpdatedState(fallbackElapsedMs)
+    }
+    Text(
+        text = stringResource(
+            R.string.voice_clone_stop_record_btn,
+            formatDurationShort(elapsedMs)
+        ),
+        style = MaterialTheme.typography.labelLarge
+    )
 }

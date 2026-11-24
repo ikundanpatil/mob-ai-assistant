@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
@@ -32,9 +33,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -48,6 +52,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
 import com.example.ui.theme.MobBackgroundBlack
 import com.example.ui.theme.MobBadgeBlue
@@ -65,6 +72,28 @@ fun MobSplashScreen(
     onFinished: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val transitionState = remember { MutableTransitionState(visible) }
+    LaunchedEffect(visible) {
+        transitionState.targetState = visible
+    }
+
+    // Remove the entire splash composable and its animations from composition once hidden/exited.
+    if (!transitionState.currentState && !transitionState.targetState) {
+        return
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isLifecycleStarted by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, _ ->
+            isLifecycleStarted = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     val logoScale = remember { Animatable(0.70f) }
     val logoAlpha = remember { Animatable(0f) }
     val logoOffsetY = remember { Animatable(18f) }
@@ -139,19 +168,8 @@ fun MobSplashScreen(
         onFinished()
     }
 
-    val infiniteTransition = rememberInfiniteTransition(label = "splash_ambient_pulse")
-    val pulseScale by infiniteTransition.animateFloat(
-        initialValue = 0.96f,
-        targetValue = 1.06f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1200, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "pulse_scale"
-    )
-
     AnimatedVisibility(
-        visible = visible,
+        visibleState = transitionState,
         exit = fadeOut(animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing)) +
             scaleOut(
                 targetScale = 1.04f,
@@ -181,23 +199,10 @@ fun MobSplashScreen(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier.size(180.dp)
                 ) {
-                    Canvas(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .scale(pulseScale)
-                            .alpha(glowAlpha.value * 0.55f)
-                    ) {
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    SplashGlowCyan.copy(alpha = 0.55f),
-                                    MobBadgeBlue.copy(alpha = 0.35f),
-                                    SplashGlowIndigo.copy(alpha = 0.16f),
-                                    Color.Transparent
-                                )
-                            )
-                        )
-                    }
+                    SplashAmbientGlow(
+                        glowAlpha = glowAlpha.value,
+                        animatePulse = visible && isLifecycleStarted
+                    )
 
                     MobLogo(
                         height = 96.dp,
@@ -260,5 +265,45 @@ fun MobSplashScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SplashAmbientGlow(
+    glowAlpha: Float,
+    animatePulse: Boolean
+) {
+    val pulseScale = if (animatePulse) {
+        val infiniteTransition = rememberInfiniteTransition(label = "splash_ambient_pulse")
+        val animated by infiniteTransition.animateFloat(
+            initialValue = 0.96f,
+            targetValue = 1.06f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1200, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "pulse_scale"
+        )
+        animated
+    } else {
+        1f
+    }
+
+    Canvas(
+        modifier = Modifier
+            .fillMaxSize()
+            .scale(pulseScale)
+            .alpha(glowAlpha * 0.55f)
+    ) {
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    SplashGlowCyan.copy(alpha = 0.55f),
+                    MobBadgeBlue.copy(alpha = 0.35f),
+                    SplashGlowIndigo.copy(alpha = 0.16f),
+                    Color.Transparent
+                )
+            )
+        )
     }
 }

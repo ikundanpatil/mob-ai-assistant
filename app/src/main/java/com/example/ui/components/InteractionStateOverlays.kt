@@ -42,6 +42,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.model.InteractionOverlayState
 import com.example.services.SpeechState
@@ -55,6 +56,7 @@ import com.example.ui.theme.MobTextPrimary
 import com.example.ui.theme.MobTextSecondary
 import com.example.ui.theme.MobWarning
 import com.example.ui.theme.MobWarningContainer
+import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.abs
 
 @Composable
@@ -64,7 +66,8 @@ fun InlineInteractionStateOverlay(
     highContrastBorders: Boolean,
     onRetryMic: () -> Unit,
     onCancel: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    voiceRmsFlow: StateFlow<Float>? = null
 ) {
     if (overlayState == InteractionOverlayState.NONE) return
 
@@ -86,12 +89,11 @@ fun InlineInteractionStateOverlay(
             verticalArrangement = Arrangement.Center
         ) {
             if (overlayState == InteractionOverlayState.LISTENING) {
-                MobOrb(
-                    orbState = OrbVisualState.LISTENING,
+                ListeningOrbSection(
                     orbSize = orbSize,
-                    voiceRmsNormalized = speechState.rmsNormalized,
+                    fallbackRms = speechState.rmsNormalized,
                     hasRealAudioLevels = speechState.hasRealAudioLevels,
-                    modifier = Modifier.testTag("listening_mob_orb")
+                    voiceRmsFlow = voiceRmsFlow
                 )
 
                 Spacer(modifier = Modifier.height(22.dp))
@@ -333,4 +335,25 @@ fun ThinkingDotsIndicator(modifier: Modifier = Modifier) {
             )
         }
     }
+}
+
+@Composable
+private fun ListeningOrbSection(
+    orbSize: androidx.compose.ui.unit.Dp,
+    fallbackRms: Float,
+    hasRealAudioLevels: Boolean,
+    voiceRmsFlow: StateFlow<Float>?
+) {
+    val rms = if (voiceRmsFlow != null) {
+        voiceRmsFlow.collectAsStateWithLifecycle().value
+    } else {
+        fallbackRms
+    }
+    MobOrb(
+        orbState = OrbVisualState.LISTENING,
+        orbSize = orbSize,
+        voiceRmsNormalized = rms,
+        hasRealAudioLevels = hasRealAudioLevels,
+        modifier = Modifier.testTag("listening_mob_orb")
+    )
 }
