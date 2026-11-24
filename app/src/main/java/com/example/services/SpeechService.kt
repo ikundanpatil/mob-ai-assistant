@@ -67,6 +67,7 @@ interface SpeechService {
         languageTag: String = "en-US",
         onFinalResult: (String) -> Unit
     )
+    fun setPreferredInputDevice(deviceId: Int?) {}
     fun stopListening()
     fun cancel()
     fun clearError()
@@ -118,6 +119,7 @@ private class VoiceGatewaySttAdapter(
 interface PcmAudioCapture {
     val isInitialized: Boolean
     val isRecording: Boolean
+    fun setPreferredDevice(deviceId: Int?) {}
     fun startRecording()
     fun read(buffer: ShortArray, offsetInShorts: Int, sizeInShorts: Int): Int
     fun stopAndRelease()
@@ -127,7 +129,9 @@ fun interface PcmAudioCaptureFactory {
     fun create(sampleRateHz: Int): PcmAudioCapture
 }
 
-private class AndroidPcmAudioCaptureFactory : PcmAudioCaptureFactory {
+private class AndroidPcmAudioCaptureFactory(
+    private val appContext: Context
+) : PcmAudioCaptureFactory {
     @SuppressLint("MissingPermission")
     override fun create(sampleRateHz: Int): PcmAudioCapture {
         val minBufSize = AudioRecord.getMinBufferSize(
@@ -142,12 +146,13 @@ private class AndroidPcmAudioCaptureFactory : PcmAudioCaptureFactory {
             AudioFormat.ENCODING_PCM_16BIT,
             minBufSize * 2
         )
-        return AndroidPcmAudioCapture(recorder)
+        return AndroidPcmAudioCapture(recorder, appContext)
     }
 }
 
 private class AndroidPcmAudioCapture(
-    private val recorder: AudioRecord
+    private val recorder: AudioRecord,
+    private val appContext: Context
 ) : PcmAudioCapture {
     private val lock = Any()
     @Volatile
@@ -158,6 +163,21 @@ private class AndroidPcmAudioCapture(
 
     override val isRecording: Boolean
         get() = !released && recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING
+
+    override fun setPreferredDevice(deviceId: Int?) {
+        synchronized(lock) {
+            if (released || !isInitialized) return
+            if (deviceId == null) {
+                runCatching { recorder.preferredDevice = null }
+                return
+            }
+            val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            val target = am.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull { it.id == deviceId }
+            if (target != null) {
+                runCatching { recorder.preferredDevice = target }
+            }
+        }
+    }
 
     override fun startRecording() {
         synchronized(lock) {
@@ -787,7 +807,7 @@ class HybridSpeechService internal constructor(
             audioFocusController = NoOpSpeechAudioFocusController
         ),
         tokenGateway = VoiceGatewaySttAdapter(gatewayClient),
-        audioCaptureFactory = AndroidPcmAudioCaptureFactory(),
+        audioCaptureFactory = AndroidPcmAudioCaptureFactory(context.applicationContext),
         audioFocusController = AndroidSpeechAudioFocusController(context.applicationContext)
     )
 
@@ -809,6 +829,8 @@ class HybridSpeechService internal constructor(
     private var focusSessionId: Long = 0L
     private var hasAudioFocus: Boolean = false
     private var activeLanguageTag: String = "en-US"
+    @Volatile
+    private var preferredInputDeviceId: Int? = null
     private var activeAudioCapture: PcmAudioCapture? = null
     private var activeWebSocket: WebSocket? = null
     private var activeCallback: ((String) -> Unit)? = null
@@ -818,6 +840,12 @@ class HybridSpeechService internal constructor(
     private var usingNativeFallback = false
     private var isStoppingCommit = false
     private var stopCommitDeferred: CompletableDeferred<Unit>? = null
+
+    override fun setPreferredInputDevice(deviceId: Int?) {
+        preferredInputDeviceId = deviceId
+        val capture = synchronized(stateLock) { activeAudioCapture }
+        capture?.setPreferredDevice(deviceId)
+    }
 
     init {
         nativeCollectorJob = scope.launch {
@@ -993,6 +1021,11 @@ class HybridSpeechService internal constructor(
             } else {
                 activeAudioCapture = capture
                 true
+            }
+        }
+        if (attached) {
+            preferredInputDeviceId?.let { id ->
+                capture.setPreferredDevice(id)
             }
         }
         if (!attached) {

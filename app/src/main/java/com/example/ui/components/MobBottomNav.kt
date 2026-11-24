@@ -1,16 +1,26 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.History
@@ -20,25 +30,28 @@ import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.PersonOutline
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.model.MobDestination
+import com.example.ui.theme.MobAccentLavender
 import com.example.ui.theme.MobBackgroundBlack
 import com.example.ui.theme.MobBottomBarSurface
 import com.example.ui.theme.MobDivider
@@ -52,50 +65,66 @@ fun MobBottomNavigationBar(
     onSelectDestination: (MobDestination) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Column(
+    val dockShape = RoundedCornerShape(32.dp)
+    val pillShape = RoundedCornerShape(24.dp)
+
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .background(MobBottomBarSurface)
+            .background(MobBackgroundBlack)
+            .navigationBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center
     ) {
-        HorizontalDivider(thickness = 0.8.dp, color = MobDivider)
-        NavigationBar(
-            containerColor = MobBottomBarSurface,
-            contentColor = MobTextPrimary,
-            tonalElevation = 0.dp,
-            windowInsets = WindowInsets.navigationBars
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 520.dp)
+                .clip(dockShape)
+                .background(MobBottomBarSurface)
+                .border(1.dp, MobDivider, dockShape)
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
             MobDestination.bottomTabs.forEach { destination ->
                 val selected = destination == currentDestination
                 val icon = destinationIcon(destination, selected)
                 val labelText = stringResource(destination.labelRes)
-                NavigationBarItem(
-                    selected = selected,
-                    onClick = { onSelectDestination(destination) },
-                    icon = {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = labelText,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    },
-                    label = {
-                        Text(
-                            text = labelText,
-                            style = MaterialTheme.typography.labelMedium,
-                            maxLines = 1,
-                            textAlign = TextAlign.Center,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    },
-                    colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = MobTextPrimary,
-                        selectedTextColor = MobTextPrimary,
-                        indicatorColor = MobNavIndicator,
-                        unselectedIconColor = MobTextSecondary,
-                        unselectedTextColor = MobTextSecondary
-                    ),
-                    modifier = Modifier.testTag("nav_tab_${destination.route}")
-                )
+                val contentTint = if (selected) MobAccentLavender else MobTextSecondary
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .minimumInteractiveComponentSize()
+                        .heightIn(min = 54.dp)
+                        .clip(pillShape)
+                        .background(if (selected) MobNavIndicator else Color.Transparent)
+                        .clickable { onSelectDestination(destination) }
+                        .padding(horizontal = 8.dp, vertical = 7.dp)
+                        .testTag("nav_tab_${destination.route}"),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = labelText,
+                        tint = contentTint,
+                        modifier = Modifier.size(21.dp)
+                    )
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = labelText,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 11.5.sp,
+                            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal
+                        ),
+                        color = contentTint,
+                        maxLines = 1,
+                        textAlign = TextAlign.Center,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
     }
@@ -141,8 +170,8 @@ fun MobSideNavigationRail(
                         )
                     },
                     colors = NavigationRailItemDefaults.colors(
-                        selectedIconColor = MobTextPrimary,
-                        selectedTextColor = MobTextPrimary,
+                        selectedIconColor = MobAccentLavender,
+                        selectedTextColor = MobAccentLavender,
                         indicatorColor = MobNavIndicator,
                         unselectedIconColor = MobTextSecondary,
                         unselectedTextColor = MobTextSecondary
@@ -152,7 +181,7 @@ fun MobSideNavigationRail(
             }
         }
         VerticalDivider(
-            thickness = 0.8.dp,
+            thickness = 1.dp,
             color = MobDivider,
             modifier = Modifier.fillMaxHeight()
         )

@@ -8,12 +8,14 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 
 private val MobDarkColorScheme = darkColorScheme(
-    primary = MobTextPrimary,
-    onPrimary = MobBackgroundBlack,
-    primaryContainer = MobElevatedSurface,
+    primary = MobAccentLavender,
+    onPrimary = MobInkOnAccent,
+    primaryContainer = MobNavIndicator,
     onPrimaryContainer = MobTextPrimary,
     secondary = MobAccentLavender,
     onSecondary = MobInkOnAccent,
+    tertiary = MobAccentCyan,
+    onTertiary = MobInkOnAccent,
     background = MobBackgroundBlack,
     onBackground = MobTextPrimary,
     surface = MobSurface,

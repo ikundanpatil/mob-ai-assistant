@@ -473,6 +473,35 @@ class VoiceOutputServiceTest {
         service.release()
     }
 
+    @Test
+    fun `elevenlabs falls back to native Android TTS with config notice when default voice is unconfigured`() = runTest(testDispatcher) {
+        val cacheDir = tempFolder.newFolder("tts_cache_default_voice_missing")
+        val native = FakeNativeVoiceDelegate()
+        val gateway = FakeTtsGatewayDelegate().apply {
+            failNextWith = GatewayResult.Unavailable(
+                "ElevenLabs default voice is not configured on the Voice Gateway server; using native Android TextToSpeech."
+            )
+        }
+        val playerFactory = RecordingAudioFilePlayerFactory()
+        val service = HybridVoiceOutputService(
+            cacheDir = cacheDir,
+            nativeFallback = native,
+            ttsGateway = gateway,
+            audioPlayerFactory = playerFactory,
+            mainDispatcher = testDispatcher
+        )
+
+        service.speak("Fallback check", TtsProviderMode.ELEVENLABS, "https://gw.example.com", "en-US", 0.95f)
+        advanceUntilIdle()
+
+        assertEquals(listOf("Fallback check"), native.spokenTexts)
+        assertEquals("Android TextToSpeech", service.outputState.value.activeEngineLabel)
+        assertTrue(service.outputState.value.statusNotice.orEmpty().contains("default voice", ignoreCase = true))
+        assertTrue(playerFactory.createdPlayers.isEmpty())
+
+        service.release()
+    }
+
     private class FakeNativeVoiceDelegate : NativeVoiceDelegate {
         private val _outputState = MutableStateFlow(VoiceOutputState())
         override val outputState: StateFlow<VoiceOutputState> = _outputState.asStateFlow()

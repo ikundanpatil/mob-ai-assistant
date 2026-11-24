@@ -382,28 +382,31 @@ internal class SessionInvalidatedException(
 ) : Exception(message)
 
 internal class DefaultFirebaseAuthGateway : FirebaseAuthGateway {
-    private val auth: FirebaseAuth by lazy { Firebase.auth }
+    private fun authOrNull(): FirebaseAuth? = runCatching { Firebase.auth }.getOrNull()
 
-    override fun currentUser(): AuthenticatedUser? = auth.currentUser?.toModel()
+    override fun currentUser(): AuthenticatedUser? = authOrNull()?.currentUser?.toModel()
 
     override fun addAuthStateListener(listener: (AuthenticatedUser?) -> Unit): AutoCloseable {
-        val authListener = FirebaseAuth.AuthStateListener { firebaseAuth ->
-            listener(firebaseAuth.currentUser?.toModel())
+        val firebaseAuth = authOrNull() ?: return AutoCloseable { }
+        val authListener = FirebaseAuth.AuthStateListener { auth ->
+            listener(auth.currentUser?.toModel())
         }
-        auth.addAuthStateListener(authListener)
-        return AutoCloseable { auth.removeAuthStateListener(authListener) }
+        firebaseAuth.addAuthStateListener(authListener)
+        return AutoCloseable { firebaseAuth.removeAuthStateListener(authListener) }
     }
 
     override suspend fun signInWithGoogleIdToken(idToken: String): AuthenticatedUser {
+        val firebaseAuth = authOrNull()
+            ?: throw IllegalStateException("Firebase is not initialized. Add app/google-services.json to enable Google Sign-In.")
         val credential = GoogleAuthProvider.getCredential(idToken, null)
-        val result = auth.signInWithCredential(credential).awaitTask()
+        val result = firebaseAuth.signInWithCredential(credential).awaitTask()
         return result.user?.toModel()
-            ?: auth.currentUser?.toModel()
+            ?: firebaseAuth.currentUser?.toModel()
             ?: throw IllegalStateException("Firebase user missing after Google sign-in.")
     }
 
     override suspend fun fetchIdToken(forceRefresh: Boolean): String? {
-        val user = auth.currentUser ?: return null
+        val user = authOrNull()?.currentUser ?: return null
         return try {
             val result = user.getIdToken(forceRefresh).awaitTask()
             result.token
@@ -426,7 +429,7 @@ internal class DefaultFirebaseAuthGateway : FirebaseAuthGateway {
     }
 
     override fun signOut() {
-        auth.signOut()
+        authOrNull()?.signOut()
     }
 
     private fun FirebaseUser.toModel(): AuthenticatedUser = AuthenticatedUser(

@@ -63,7 +63,8 @@ async function createTestHarness(overrides = {}) {
     VOICE_OWNERSHIP_STORE_PATH: storePath,
     RATE_LIMIT_MAX_REQUESTS: String(overrides.rateLimitMax ?? 50),
     RATE_LIMIT_WINDOW_MS: "60000",
-    MAX_CLONE_FILE_BYTES: String(overrides.maxCloneFileBytes ?? 10 * 1024 * 1024)
+    MAX_CLONE_FILE_BYTES: String(overrides.maxCloneFileBytes ?? 10 * 1024 * 1024),
+    ...(overrides.env || {})
   });
 
   const authFetchCalls = [];
@@ -758,4 +759,104 @@ test("App Check verifier fails closed when allowedAppIds is empty", async () => 
     }
   );
   await assert.rejects(() => verifier.verifyAppCheckToken(tok), (err) => err.code === "app_check_app_not_allowed");
+});
+
+test("ELEVENLABS_API_KEY and ELEVENLABS_DEFAULT_VOICE are optional without hardcoded fallbacks or Fish Audio requirement", async () => {
+  const bareConfig = loadConfig({});
+  assert.equal(bareConfig.elevenLabsApiKey, "");
+  assert.equal(bareConfig.elevenLabsDefaultVoiceId, "");
+  assert.equal(bareConfig.fishAudioApiKey, "");
+
+  const aliasConfig = loadConfig({ ELEVENLABS_DEFAULT_VOICE: "voice_alias_1" });
+  assert.equal(aliasConfig.elevenLabsDefaultVoiceId, "voice_alias_1");
+
+  // 1. Server starts and serves /health cleanly when ELEVENLABS_API_KEY and ELEVENLABS_DEFAULT_VOICE_ID are omitted
+  const noKeysHarness = await createTestHarness({
+    env: {
+      ELEVENLABS_API_KEY: "",
+      ELEVENLABS_DEFAULT_VOICE_ID: "",
+      FISH_AUDIO_API_KEY: ""
+    }
+  });
+  try {
+    const healthRes = await fetch(`${noKeysHarness.baseUrl}/health`, {
+      headers: { "x-forwarded-proto": "https" }
+    });
+    assert.equal(healthRes.status, 200);
+    const healthJson = await healthRes.json();
+    assert.equal(healthJson.elevenLabsConfigured, false);
+    assert.equal(healthJson.elevenLabsDefaultVoiceConfigured, false);
+    assert.equal(healthJson.fishAudioConfigured, false);
+
+    const authHeaders = {
+      "x-forwarded-proto": "https",
+      authorization: `Bearer ${noKeysHarness.mintIdToken("uid-dev")}`,
+      "x-firebase-appcheck": noKeysHarness.mintAppCheckToken()
+    };
+
+    const sttRes = await fetch(`${noKeysHarness.baseUrl}/v1/voice/stt-token`, {
+      method: "POST",
+      headers: { ...authHeaders, "content-type": "application/json" },
+      body: JSON.stringify({ language: "en-US" })
+    });
+    assert.equal(sttRes.status, 503);
+    assert.equal((await sttRes.json()).error, "provider_not_configured");
+
+    const voicesRes = await fetch(`${noKeysHarness.baseUrl}/v1/voice/voices`, {
+      headers: authHeaders
+    });
+    assert.equal(voicesRes.status, 503);
+    assert.equal((await voicesRes.json()).error, "provider_not_configured");
+
+    const ttsRes = await fetch(`${noKeysHarness.baseUrl}/v1/voice/tts`, {
+      method: "POST",
+      headers: { ...authHeaders, "content-type": "application/json" },
+      body: JSON.stringify({ provider: "elevenlabs", text: "Hello", language: "en-US", speechRate: 1.0 })
+    });
+    assert.equal(ttsRes.status, 503);
+    assert.equal((await ttsRes.json()).error, "provider_not_configured");
+  } finally {
+    await noKeysHarness.cleanup();
+  }
+
+  // 2. With ELEVENLABS_API_KEY present but ELEVENLABS_DEFAULT_VOICE_ID unset, default TTS returns 503 default_voice_not_configured
+  //    while explicit personal/catalog voiceId continues working.
+  const noDefaultVoiceHarness = await createTestHarness({
+    env: {
+      ELEVENLABS_API_KEY: "el-secret-test-key",
+      ELEVENLABS_DEFAULT_VOICE_ID: "",
+      FISH_AUDIO_API_KEY: ""
+    }
+  });
+  try {
+    const authHeaders = {
+      "x-forwarded-proto": "https",
+      authorization: `Bearer ${noDefaultVoiceHarness.mintIdToken("uid-dev")}`,
+      "x-firebase-appcheck": noDefaultVoiceHarness.mintAppCheckToken()
+    };
+
+    const noDefaultRes = await fetch(`${noDefaultVoiceHarness.baseUrl}/v1/voice/tts`, {
+      method: "POST",
+      headers: { ...authHeaders, "content-type": "application/json" },
+      body: JSON.stringify({ provider: "elevenlabs", text: "Hello", language: "en-US", speechRate: 1.0 })
+    });
+    assert.equal(noDefaultRes.status, 503);
+    assert.equal((await noDefaultRes.json()).error, "default_voice_not_configured");
+
+    const explicitVoiceRes = await fetch(`${noDefaultVoiceHarness.baseUrl}/v1/voice/tts`, {
+      method: "POST",
+      headers: { ...authHeaders, "content-type": "application/json" },
+      body: JSON.stringify({
+        provider: "elevenlabs",
+        text: "Hello",
+        language: "en-US",
+        speechRate: 1.0,
+        voiceId: "voice_premade_1"
+      })
+    });
+    assert.equal(explicitVoiceRes.status, 200);
+    assert.equal(explicitVoiceRes.headers.get("content-type"), "audio/mpeg");
+  } finally {
+    await noDefaultVoiceHarness.cleanup();
+  }
 });

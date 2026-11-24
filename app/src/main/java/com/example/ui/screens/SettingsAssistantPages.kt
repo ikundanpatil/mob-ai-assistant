@@ -59,6 +59,9 @@ import com.example.ui.theme.MobBackgroundBlack
 import com.example.ui.theme.MobDivider
 import com.example.ui.theme.MobElevatedSurface
 import com.example.ui.theme.MobError
+import com.example.ui.theme.MobInkOnAccent
+import com.example.ui.theme.MobNavIndicator
+import com.example.ui.theme.MobSurface
 import com.example.ui.theme.MobTextPrimary
 import com.example.ui.theme.MobTextSecondary
 import com.example.ui.theme.MobWarning
@@ -100,6 +103,34 @@ fun PersonalVoiceSubPage(
                     .testTag("personal_voice_section"),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                val trimmedGateway = preferences.voiceGatewayUrl.trim()
+                val hasHttpsGateway = trimmedGateway.startsWith("https://", ignoreCase = true)
+                val needsCloudConfig = !authState.isSignedIn || !preferences.cloudVoiceConsent || !hasHttpsGateway
+
+                if (needsCloudConfig) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(MobElevatedSurface)
+                            .border(borderWidth, MobWarning.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                            .padding(12.dp)
+                            .testTag("personal_voice_config_banner"),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.voice_config_status_title),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MobWarning
+                        )
+                        Text(
+                            text = stringResource(R.string.personal_voice_config_checklist),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MobTextSecondary
+                        )
+                    }
+                }
+
                 if (!authState.isSignedIn) {
                     Text(
                         text = stringResource(R.string.settings_personal_voice_signed_out_desc),
@@ -112,8 +143,8 @@ fun PersonalVoiceSubPage(
                         enabled = !authState.isLoading,
                         shape = RoundedCornerShape(999.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = Color.White,
-                            contentColor = MobBackgroundBlack
+                            containerColor = MobAccentLavender,
+                            contentColor = MobInkOnAccent
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -178,7 +209,7 @@ fun PersonalVoiceSubPage(
                         color = MobWarning,
                         modifier = Modifier.testTag("personal_voice_consent_notice")
                     )
-                } else if (preferences.voiceGatewayUrl.trim().isEmpty()) {
+                } else if (trimmedGateway.isEmpty()) {
                     Text(
                         text = stringResource(R.string.settings_personal_voice_gateway_needed),
                         style = MaterialTheme.typography.bodySmall,
@@ -191,8 +222,8 @@ fun PersonalVoiceSubPage(
                     onClick = onOpenVoiceCloning,
                     shape = RoundedCornerShape(999.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = Color.White,
-                        contentColor = MobBackgroundBlack
+                        containerColor = MobAccentLavender,
+                        contentColor = MobInkOnAccent
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -228,7 +259,7 @@ fun PersonalVoiceSubPage(
                         CircularProgressIndicator(
                             modifier = Modifier.size(18.dp),
                             strokeWidth = 2.dp,
-                            color = Color.White
+                            color = MobAccentLavender
                         )
                     } else {
                         Icon(
@@ -287,10 +318,10 @@ fun PersonalVoiceSubPage(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(shape)
-                            .background(if (isSelected) MobElevatedSurface else MobBackgroundBlack.copy(alpha = 0.45f))
+                            .background(if (isSelected) MobNavIndicator else MobSurface)
                             .border(
                                 width = borderWidth,
-                                color = if (isSelected) Color.White else MobDivider,
+                                color = if (isSelected) MobAccentLavender else MobDivider,
                                 shape = shape
                             )
                             .padding(14.dp)
@@ -381,11 +412,11 @@ fun PersonalVoiceSubPage(
                                 enabled = !isDeleting,
                                 shape = RoundedCornerShape(999.dp),
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (isSelected) MobElevatedSurface else Color.White,
-                                    contentColor = if (isSelected) Color.White else MobBackgroundBlack
+                                    containerColor = if (isSelected) MobNavIndicator else MobAccentLavender,
+                                    contentColor = if (isSelected) MobAccentLavender else MobInkOnAccent
                                 ),
                                 border = if (isSelected) {
-                                    BorderStroke(borderWidth, Color.White)
+                                    BorderStroke(borderWidth, MobAccentLavender)
                                 } else {
                                     null
                                 },

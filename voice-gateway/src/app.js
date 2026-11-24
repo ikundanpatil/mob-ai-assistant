@@ -118,6 +118,7 @@ export function createVoiceGatewayApp(deps) {
         status: "ok",
         service: "mob-voice-gateway",
         elevenLabsConfigured: Boolean(config.elevenLabsApiKey),
+        elevenLabsDefaultVoiceConfigured: Boolean(config.elevenLabsDefaultVoiceId),
         fishAudioConfigured: Boolean(config.fishAudioApiKey)
       });
       return;

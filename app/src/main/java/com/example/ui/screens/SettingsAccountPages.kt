@@ -62,6 +62,7 @@ import com.example.ui.theme.MobBackgroundBlack
 import com.example.ui.theme.MobDivider
 import com.example.ui.theme.MobElevatedSurface
 import com.example.ui.theme.MobError
+import com.example.ui.theme.MobInkOnAccent
 import com.example.ui.theme.MobSuccess
 import com.example.ui.theme.MobTextPrimary
 import com.example.ui.theme.MobTextSecondary
@@ -245,7 +246,7 @@ fun GoogleAccountSubPage(
                         CircularProgressIndicator(
                             modifier = Modifier.size(18.dp),
                             strokeWidth = 2.dp,
-                            color = Color.White
+                            color = MobAccentLavender
                         )
                         Text(
                             text = op.label,
@@ -304,8 +305,8 @@ fun GoogleAccountSubPage(
                     enabled = backupState.operationState !is BackupOperationState.InProgress,
                     shape = RoundedCornerShape(999.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = Color.White,
-                        contentColor = MobBackgroundBlack
+                        containerColor = MobAccentLavender,
+                        contentColor = MobInkOnAccent
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -453,8 +454,8 @@ fun GoogleAccountSubPage(
                     backupState.operationState !is BackupOperationState.InProgress,
                 shape = RoundedCornerShape(999.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = Color.White,
-                    contentColor = MobBackgroundBlack,
+                    containerColor = MobAccentLavender,
+                    contentColor = MobInkOnAccent,
                     disabledContainerColor = MobElevatedSurface,
                     disabledContentColor = MobTextSecondary
                 ),
@@ -748,7 +749,7 @@ fun FirebaseGoogleAccountContent(
                     CircularProgressIndicator(
                         modifier = Modifier.size(18.dp),
                         strokeWidth = 2.dp,
-                        color = Color.White
+                        color = MobAccentLavender
                     )
                 } else {
                     Text(
@@ -779,8 +780,8 @@ fun FirebaseGoogleAccountContent(
             enabled = !authState.isLoading,
             shape = RoundedCornerShape(999.dp),
             colors = ButtonDefaults.buttonColors(
-                containerColor = Color.White,
-                contentColor = MobBackgroundBlack
+                containerColor = MobAccentLavender,
+                contentColor = MobInkOnAccent
             ),
             modifier = Modifier
                 .fillMaxWidth()
@@ -792,7 +793,7 @@ fun FirebaseGoogleAccountContent(
                 CircularProgressIndicator(
                     modifier = Modifier.size(20.dp),
                     strokeWidth = 2.dp,
-                    color = MobBackgroundBlack
+                    color = MobInkOnAccent
                 )
             } else {
                 Text(

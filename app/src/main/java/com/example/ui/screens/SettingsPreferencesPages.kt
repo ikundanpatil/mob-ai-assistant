@@ -2,6 +2,8 @@ package com.example.ui.screens
 
 import android.Manifest
 import android.os.Build
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -10,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -21,6 +24,7 @@ import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.VerifiedUser
+import androidx.compose.ui.draw.clip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -52,6 +56,7 @@ import com.example.ui.components.settingsTextFieldColors
 import com.example.ui.theme.MobAccentLavender
 import com.example.ui.theme.MobBackgroundBlack
 import com.example.ui.theme.MobDivider
+import com.example.ui.theme.MobElevatedSurface
 import com.example.ui.theme.MobSuccess
 import com.example.ui.theme.MobSurface
 import com.example.ui.theme.MobTextPrimary
@@ -274,6 +279,43 @@ fun VoiceSpeechSubPage(
             icon = Icons.Outlined.RecordVoiceOver,
             borderWidth = borderWidth
         ) {
+            val trimmedGatewayForStatus = preferences.voiceGatewayUrl.trim()
+            val hasHttpsGateway = trimmedGatewayForStatus.startsWith("https://", ignoreCase = true)
+            val isCloudVoiceConfigured = preferences.cloudVoiceConsent && hasHttpsGateway
+            val statusMessage = when {
+                !preferences.cloudVoiceConsent -> stringResource(R.string.voice_config_consent_off)
+                trimmedGatewayForStatus.isEmpty() -> stringResource(R.string.voice_config_gateway_missing)
+                !hasHttpsGateway -> stringResource(R.string.voice_config_gateway_invalid)
+                else -> stringResource(R.string.voice_config_gateway_ready)
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(MobElevatedSurface)
+                    .border(
+                        width = borderWidth,
+                        color = if (isCloudVoiceConfigured) MobSuccess.copy(alpha = 0.55f) else MobWarning.copy(alpha = 0.55f),
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                    .padding(12.dp)
+                    .testTag("voice_cloud_config_status_card"),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.voice_config_status_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = if (isCloudVoiceConfigured) MobSuccess else MobWarning
+                )
+                Text(
+                    text = statusMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MobTextSecondary
+                )
+            }
+
+            SettingsDivider()
+
             SettingsToggleRow(
                 title = stringResource(R.string.settings_tts_label),
                 subtitle = stringResource(R.string.settings_tts_desc),
@@ -336,7 +378,10 @@ fun VoiceSpeechSubPage(
                 color = MobTextPrimary
             )
             Spacer(modifier = Modifier.height(8.dp))
-            TtsProviderMode.entries.forEach { ttsMode ->
+            val visibleTtsModes = TtsProviderMode.entries.filter { mode ->
+                mode != TtsProviderMode.FISH_AUDIO || preferences.ttsProvider == TtsProviderMode.FISH_AUDIO
+            }
+            visibleTtsModes.forEach { ttsMode ->
                 SettingsOptionRow(
                     title = stringResource(ttsMode.labelRes),
                     subtitle = stringResource(ttsMode.descriptionRes),

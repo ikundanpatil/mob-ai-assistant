@@ -59,11 +59,13 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.model.ConversationSummary
 import com.example.ui.components.NoticeCard
+import com.example.ui.theme.MobAccentLavender
 import com.example.ui.theme.MobBackgroundBlack
+import com.example.ui.theme.MobBorderStrong
 import com.example.ui.theme.MobDivider
-import com.example.ui.theme.MobElevatedSurface
 import com.example.ui.theme.MobError
 import com.example.ui.theme.MobInkOnAccent
+import com.example.ui.theme.MobNavIndicator
 import com.example.ui.theme.MobSurface
 import com.example.ui.theme.MobTextPrimary
 import com.example.ui.theme.MobTextSecondary
@@ -136,8 +138,8 @@ fun HistoryScreen(
                     onClick = onNewConversation,
                     shape = RoundedCornerShape(999.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = Color.White,
-                        contentColor = MobBackgroundBlack
+                        containerColor = MobAccentLavender,
+                        contentColor = MobInkOnAccent
                     ),
                     modifier = Modifier
                         .heightIn(min = 48.dp)
@@ -194,7 +196,7 @@ fun HistoryScreen(
                         onValueChange = onSearchQueryChange,
                         singleLine = true,
                         textStyle = MaterialTheme.typography.bodyLarge.copy(color = MobTextPrimary),
-                        cursorBrush = SolidColor(Color.White),
+                        cursorBrush = SolidColor(MobAccentLavender),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("history_search_input"),
@@ -386,10 +388,14 @@ private fun HistoryConversationCard(
             .fillMaxWidth()
             .minimumInteractiveComponentSize()
             .clip(shape)
-            .background(if (isActive) MobElevatedSurface else MobSurface)
+            .background(if (isActive) MobNavIndicator else MobSurface)
             .border(
                 width = borderWidth,
-                color = if (isActive) Color.White.copy(alpha = 0.7f) else MobDivider,
+                color = when {
+                    isActive -> MobAccentLavender
+                    highContrastBorders -> MobBorderStrong
+                    else -> MobDivider
+                },
                 shape = shape
             )
             .clickable(onClick = onClick)

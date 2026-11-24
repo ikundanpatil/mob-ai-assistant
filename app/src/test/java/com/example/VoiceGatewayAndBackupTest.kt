@@ -610,6 +610,87 @@ class VoiceGatewayAndBackupTest {
         assertTrue((forbidden as GatewayResult.Unavailable).isAuthError)
     }
 
+    @Test
+    fun `http 503 provider_not_configured and default_voice_not_configured return clear config messages instead of timeout`() = runBlocking {
+        val sampleFile = tempFolder.newFile("sample_503.m4a").apply { writeBytes(ByteArray(4096) { 0x1A }) }
+        val ttsTarget = tempFolder.newFile("tts_503.mp3")
+
+        val providerNotConfiguredClient = buildClient(idToken = "tok-ok") { req ->
+            Response.Builder()
+                .request(req)
+                .protocol(Protocol.HTTP_1_1)
+                .code(503)
+                .message("Service Unavailable")
+                .body(
+                    """{"error":"provider_not_configured","message":"ELEVENLABS_API_KEY is not configured on the Voice Gateway server."}"""
+                        .toResponseBody("application/json".toMediaType())
+                )
+                .build()
+        }
+
+        val sttUnavailable = providerNotConfiguredClient.fetchElevenLabsSttToken("https://gw.example.com", "en-US")
+        assertTrue(sttUnavailable is GatewayResult.Unavailable)
+        val sttMsg = (sttUnavailable as GatewayResult.Unavailable).message
+        assertTrue("Expected configuration notice in STT error: $sttMsg", sttMsg.contains("ELEVENLABS_API_KEY"))
+        assertFalse("HTTP 503 must not be mislabeled as timeout: $sttMsg", sttMsg.contains("timed out", ignoreCase = true))
+
+        val voicesUnavailable = providerNotConfiguredClient.fetchElevenLabsVoices("https://gw.example.com")
+        assertTrue(voicesUnavailable is GatewayResult.Unavailable)
+        assertTrue((voicesUnavailable as GatewayResult.Unavailable).message.contains("ELEVENLABS_API_KEY"))
+
+        val cloneUnavailable = providerNotConfiguredClient.cloneElevenLabsVoice(
+            gatewayUrl = "https://gw.example.com",
+            voiceName = "Test",
+            description = "",
+            sampleFile = sampleFile,
+            mimeType = "audio/mp4",
+            speakerConsentConfirmed = true
+        )
+        assertTrue(cloneUnavailable is GatewayResult.Unavailable)
+        assertTrue((cloneUnavailable as GatewayResult.Unavailable).message.contains("ELEVENLABS_API_KEY"))
+
+        val defaultVoiceMissingClient = buildClient(idToken = "tok-ok") { req ->
+            Response.Builder()
+                .request(req)
+                .protocol(Protocol.HTTP_1_1)
+                .code(503)
+                .message("Service Unavailable")
+                .body(
+                    """{"error":"default_voice_not_configured","message":"ElevenLabs default voice is not configured on the Voice Gateway server; using native Android TextToSpeech."}"""
+                        .toResponseBody("application/json".toMediaType())
+                )
+                .build()
+        }
+
+        val ttsUnavailable = defaultVoiceMissingClient.streamTtsAudioToFile(
+            gatewayUrl = "https://gw.example.com",
+            provider = TtsProviderMode.ELEVENLABS,
+            text = "Hello MOB",
+            languageTag = "en-US",
+            speechRate = 1.0f,
+            targetFile = ttsTarget,
+            voiceId = null
+        )
+        assertTrue(ttsUnavailable is GatewayResult.Unavailable)
+        val ttsMsg = (ttsUnavailable as GatewayResult.Unavailable).message
+        assertTrue("Expected default voice config notice: $ttsMsg", ttsMsg.contains("default voice", ignoreCase = true))
+        assertFalse("HTTP 503 must not be mislabeled as timeout: $ttsMsg", ttsMsg.contains("timed out", ignoreCase = true))
+
+        val healthUnavailable = providerNotConfiguredClient.checkGatewayHealth("https://gw.example.com")
+        assertTrue(healthUnavailable is GatewayResult.Unavailable)
+        assertTrue((healthUnavailable as GatewayResult.Unavailable).message.contains("ELEVENLABS_API_KEY"))
+    }
+
+    @Test
+    fun `buildConfig never exposes server-side ElevenLabs or Fish Audio secrets`() {
+        val fieldNames = BuildConfig::class.java.declaredFields.map { it.name }.toSet()
+        assertFalse(fieldNames.contains("ELEVENLABS_API_KEY"))
+        assertFalse(fieldNames.contains("ELEVENLABS_DEFAULT_VOICE"))
+        assertFalse(fieldNames.contains("ELEVENLABS_DEFAULT_VOICE_ID"))
+        assertFalse(fieldNames.contains("FISH_AUDIO_API_KEY"))
+        assertFalse(fieldNames.contains("FISH_AUDIO_MODEL"))
+    }
+
     private fun resolveAppMainDir(): File {
         val candidates = listOf(
             File("src/main"),

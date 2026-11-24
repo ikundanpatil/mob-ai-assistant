@@ -81,6 +81,7 @@ import com.example.ui.theme.MobInkOnAccent
 import com.example.ui.theme.MobSurface
 import com.example.ui.theme.MobTextPrimary
 import com.example.ui.theme.MobTextSecondary
+import com.example.ui.theme.MobWarning
 import com.example.viewmodel.VoiceCloningUiState
 import kotlinx.coroutines.flow.StateFlow
 import java.util.Locale
@@ -104,7 +105,9 @@ fun VoiceCloningOverlay(
     onSubmit: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
-    recordingElapsedMsFlow: StateFlow<Long>? = null
+    recordingElapsedMsFlow: StateFlow<Long>? = null,
+    cloudVoiceConsent: Boolean? = null,
+    voiceGatewayUrl: String? = null
 ) {
     BackHandler(enabled = !state.isUploading, onBack = onDismiss)
 
@@ -227,6 +230,37 @@ fun VoiceCloningOverlay(
                         style = MaterialTheme.typography.bodySmall,
                         color = MobTextSecondary
                     )
+                }
+
+                val missingConsent = cloudVoiceConsent == false
+                val missingGateway = voiceGatewayUrl != null &&
+                    !voiceGatewayUrl.trim().startsWith("https://", ignoreCase = true)
+                if (missingConsent || missingGateway) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(MobElevatedSurface)
+                            .border(borderWidth, MobWarning.copy(alpha = 0.6f), RoundedCornerShape(16.dp))
+                            .padding(14.dp)
+                            .testTag("voice_clone_config_notice"),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.voice_config_status_title),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MobWarning
+                        )
+                        Text(
+                            text = if (missingConsent) {
+                                stringResource(R.string.voice_clone_config_missing_consent)
+                            } else {
+                                stringResource(R.string.voice_clone_config_missing_gateway)
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MobTextSecondary
+                        )
+                    }
                 }
 
                 // Voice Name & Description

@@ -22,6 +22,8 @@ import com.example.data.repository.PreferencesStore
 import com.example.data.security.LocalEncryptionStatus
 import com.example.model.ChatMessage
 import com.example.model.ConversationSummary
+import com.example.model.FloatingAssistantUiState
+import com.example.model.FloatingListeningMode
 import com.example.model.HistoryDateGroup
 import com.example.model.InteractionMode
 import com.example.model.InteractionOverlayState
@@ -36,6 +38,8 @@ import com.example.model.TtsProviderMode
 import com.example.model.UserPreferences
 import com.example.model.VoiceProfile
 import com.example.services.AssistantService
+import com.example.services.AudioInputDeviceSource
+import com.example.services.DefaultPhoneOnlyInputSource
 import com.example.services.GatewayResult
 import com.example.services.LocalOfflineAssistant
 import com.example.services.NetworkPrivacyBoundary
@@ -135,7 +139,8 @@ data class MobUiState(
     val backupState: BackupUiState = BackupUiState(),
     val authState: MobAuthState = MobAuthState(),
     val personalVoiceState: PersonalVoiceUiState = PersonalVoiceUiState(),
-    val voiceCloningState: VoiceCloningUiState = VoiceCloningUiState()
+    val voiceCloningState: VoiceCloningUiState = VoiceCloningUiState(),
+    val floatingAssistant: FloatingAssistantUiState = FloatingAssistantUiState()
 )
 
 val DEFAULT_SUGGESTED_COMMANDS = listOf(
@@ -169,7 +174,8 @@ class MobViewModel(
     private val authSessionProvider: AuthSessionProvider = NoOpAuthSessionProvider,
     private val voiceCatalogGateway: VoiceCatalogGateway? = null,
     private val voiceSampleSource: VoiceSampleSource = NoOpVoiceSampleSource,
-    private val searchDebounceMs: Long = DEFAULT_SEARCH_DEBOUNCE_MS
+    private val searchDebounceMs: Long = DEFAULT_SEARCH_DEBOUNCE_MS,
+    private val audioInputDeviceSource: AudioInputDeviceSource = DefaultPhoneOnlyInputSource
 ) : ViewModel() {
 
     private val destinationFlow = MutableStateFlow(MobDestination.HOME)
@@ -187,6 +193,13 @@ class MobViewModel(
     private val pendingDriveAuthIntentFlow = MutableStateFlow<IntentSender?>(null)
     private val personalVoiceStateFlow = MutableStateFlow(PersonalVoiceUiState())
     private val voiceCloningDraftFlow = MutableStateFlow(VoiceCloningUiState())
+    private val floatingAssistantFlow = MutableStateFlow(
+        FloatingAssistantUiState(
+            availableInputDevices = runCatching {
+                audioInputDeviceSource.listAvailableInputs()
+            }.getOrElse { DefaultPhoneOnlyInputSource.listAvailableInputs() }
+        )
+    )
 
     private var activeRequestJob: Job? = null
     private var activeRequestToken: Long = 0L
@@ -453,13 +466,17 @@ class MobViewModel(
         )
     }
 
+    private val backupAndFloatingFlow = combine(backupUiFlow, floatingAssistantFlow) { backup, floating ->
+        backup to floating
+    }
+
     val uiState: StateFlow<MobUiState> = combine(
         navAndThreadFlow,
         historyAndMessagesFlow,
         servicesFlow,
         alertsFlow,
-        backupUiFlow
-    ) { nav, hist, svc, alerts, backup ->
+        backupAndFloatingFlow
+    ) { nav, hist, svc, alerts, (backup, floating) ->
         MobUiState(
             destination = nav.destination,
             overlayState = nav.overlay,
@@ -481,7 +498,8 @@ class MobViewModel(
             backupState = backup,
             authState = alerts.authState,
             personalVoiceState = svc.personalVoiceState,
-            voiceCloningState = alerts.voiceCloningState
+            voiceCloningState = alerts.voiceCloningState,
+            floatingAssistant = floating
         )
     }.stateIn(
         scope = viewModelScope,
@@ -513,7 +531,7 @@ class MobViewModel(
         submitQuery(prompt)
     }
 
-    fun startVoiceListening() {
+    fun startVoiceListening(fromFloating: Boolean = false) {
         if (isSendingFlow.value) return
         voiceOutputService.stop()
         errorMessageFlow.value = null
@@ -522,6 +540,21 @@ class MobViewModel(
 
         if (destinationFlow.value == MobDestination.HISTORY) {
             destinationFlow.value = MobDestination.HOME
+        }
+        if (fromFloating) {
+            floatingAssistantFlow.value = floatingAssistantFlow.value.copy(
+                isDismissed = false,
+                isExpanded = false,
+                isSettingsOpen = false,
+                isMicPickerOpen = false,
+                isVoicePickerOpen = false,
+                isMicMuted = false,
+                floatingSessionActive = true
+            )
+        } else {
+            floatingAssistantFlow.value = floatingAssistantFlow.value.copy(
+                floatingSessionActive = false
+            )
         }
         overlayStateFlow.value = InteractionOverlayState.LISTENING
 
@@ -535,7 +568,14 @@ class MobViewModel(
             languageTag = prefs.language.localeTag
         ) { recognizedText ->
             if (recognizedText.isNotBlank()) {
-                submitQuery(recognizedText)
+                floatingAssistantFlow.value = floatingAssistantFlow.value.copy(
+                    lastSpokenQuery = recognizedText
+                )
+                submitQuery(recognizedText, fromFloating = fromFloating)
+            } else if (fromFloating) {
+                floatingAssistantFlow.value = floatingAssistantFlow.value.copy(
+                    floatingSessionActive = false
+                )
             }
         }
     }
@@ -553,6 +593,9 @@ class MobViewModel(
 
     fun dismissMicPermissionBanner() {
         micDeniedBannerFlow.value = false
+        floatingAssistantFlow.value = floatingAssistantFlow.value.copy(
+            floatingSessionActive = false
+        )
     }
 
     fun cancelActiveOverlay() {
@@ -562,20 +605,179 @@ class MobViewModel(
         activeRequestJob = null
         isSendingFlow.value = false
         overlayStateFlow.value = InteractionOverlayState.NONE
+        floatingAssistantFlow.value = floatingAssistantFlow.value.copy(
+            floatingSessionActive = false
+        )
     }
 
     fun retryLastFailedPrompt() {
         val failed = lastFailedPromptFlow.value ?: return
+        val wasFloating = floatingAssistantFlow.value.floatingSessionActive
         errorMessageFlow.value = null
         lastFailedPromptFlow.value = null
-        submitQuery(failed, appendUserBubble = false)
+        submitQuery(failed, appendUserBubble = false, fromFloating = wasFloating)
     }
 
     fun dismissError() {
         errorMessageFlow.value = null
         lastFailedPromptFlow.value = null
+        micDeniedBannerFlow.value = false
         speechService.clearError()
         voiceOutputService.clearNotice()
+        floatingAssistantFlow.value = floatingAssistantFlow.value.copy(
+            floatingSessionActive = false
+        )
+    }
+
+    fun refreshAudioInputDevices() {
+        val devices = runCatching {
+            audioInputDeviceSource.listAvailableInputs()
+        }.getOrElse { DefaultPhoneOnlyInputSource.listAvailableInputs() }
+        val current = floatingAssistantFlow.value
+        val stillExists = current.selectedInputDeviceId == null ||
+            devices.any { it.deviceId == current.selectedInputDeviceId }
+        val resolvedSelectedId = if (stillExists) current.selectedInputDeviceId else null
+        if (!stillExists) {
+            speechService.setPreferredInputDevice(null)
+        }
+        floatingAssistantFlow.value = current.copy(
+            availableInputDevices = devices,
+            selectedInputDeviceId = resolvedSelectedId
+        )
+    }
+
+    fun selectAudioInputDevice(deviceId: Int?) {
+        speechService.setPreferredInputDevice(deviceId)
+        floatingAssistantFlow.value = floatingAssistantFlow.value.copy(
+            selectedInputDeviceId = deviceId,
+            isMicPickerOpen = false
+        )
+    }
+
+    fun expandFloatingAssistant() {
+        refreshAudioInputDevices()
+        floatingAssistantFlow.value = floatingAssistantFlow.value.copy(
+            isDismissed = false,
+            isExpanded = true,
+            isSettingsOpen = false,
+            isMicPickerOpen = false,
+            isVoicePickerOpen = false
+        )
+    }
+
+    fun collapseFloatingAssistant() {
+        floatingAssistantFlow.value = floatingAssistantFlow.value.copy(
+            isExpanded = false,
+            isSettingsOpen = false,
+            isMicPickerOpen = false,
+            isVoicePickerOpen = false
+        )
+    }
+
+    fun dismissFloatingAssistant() {
+        if (floatingAssistantFlow.value.floatingSessionActive ||
+            overlayStateFlow.value == InteractionOverlayState.LISTENING
+        ) {
+            cancelActiveOverlay()
+        }
+        floatingAssistantFlow.value = floatingAssistantFlow.value.copy(
+            isDismissed = true,
+            isExpanded = false,
+            isSettingsOpen = false,
+            isMicPickerOpen = false,
+            isVoicePickerOpen = false,
+            floatingSessionActive = false
+        )
+    }
+
+    fun reopenFloatingAssistant() {
+        refreshAudioInputDevices()
+        floatingAssistantFlow.value = floatingAssistantFlow.value.copy(
+            isDismissed = false,
+            isExpanded = true,
+            isSettingsOpen = false,
+            isMicPickerOpen = false,
+            isVoicePickerOpen = false
+        )
+    }
+
+    fun openFloatingSettings() {
+        refreshAudioInputDevices()
+        floatingAssistantFlow.value = floatingAssistantFlow.value.copy(
+            isExpanded = false,
+            isSettingsOpen = true,
+            isMicPickerOpen = false,
+            isVoicePickerOpen = false
+        )
+    }
+
+    fun closeFloatingSettings() {
+        floatingAssistantFlow.value = floatingAssistantFlow.value.copy(
+            isSettingsOpen = false,
+            isMicPickerOpen = false,
+            isVoicePickerOpen = false,
+            isExpanded = true
+        )
+    }
+
+    fun openFloatingMicPicker() {
+        refreshAudioInputDevices()
+        floatingAssistantFlow.value = floatingAssistantFlow.value.copy(
+            isMicPickerOpen = true,
+            isVoicePickerOpen = false
+        )
+    }
+
+    fun closeFloatingMicPicker() {
+        floatingAssistantFlow.value = floatingAssistantFlow.value.copy(
+            isMicPickerOpen = false
+        )
+    }
+
+    fun openFloatingVoicePicker() {
+        floatingAssistantFlow.value = floatingAssistantFlow.value.copy(
+            isVoicePickerOpen = true,
+            isMicPickerOpen = false
+        )
+        val auth = authSessionProvider.authState.value
+        val gateway = voiceCatalogGateway
+        val catalogState = personalVoiceStateFlow.value
+        val prefs = uiState.value.preferences
+        if (auth.isSignedIn &&
+            prefs.cloudVoiceConsent &&
+            gateway != null &&
+            gateway.isValidGatewayUrl(prefs.voiceGatewayUrl) &&
+            !catalogState.hasLoadedOnce &&
+            !catalogState.isLoading
+        ) {
+            loadVoiceCatalog()
+        }
+    }
+
+    fun closeFloatingVoicePicker() {
+        floatingAssistantFlow.value = floatingAssistantFlow.value.copy(
+            isVoicePickerOpen = false
+        )
+    }
+
+    fun toggleFloatingMicMute() {
+        val nextMuted = !floatingAssistantFlow.value.isMicMuted
+        if (nextMuted && (overlayStateFlow.value == InteractionOverlayState.LISTENING || speechService.state.value.isListening)) {
+            cancelActiveOverlay()
+        }
+        floatingAssistantFlow.value = floatingAssistantFlow.value.copy(
+            isMicMuted = nextMuted
+        )
+    }
+
+    fun toggleFloatingAudioOutput() {
+        setTtsEnabled(!uiState.value.preferences.ttsEnabled)
+    }
+
+    fun setFloatingListeningMode(mode: FloatingListeningMode) {
+        floatingAssistantFlow.value = floatingAssistantFlow.value.copy(
+            listeningMode = mode
+        )
     }
 
     fun startNewConversation(goToHome: Boolean = true) {
@@ -1542,7 +1744,11 @@ class MobViewModel(
         }
     }
 
-    private fun submitQuery(query: String, appendUserBubble: Boolean = true) {
+    private fun submitQuery(
+        query: String,
+        appendUserBubble: Boolean = true,
+        fromFloating: Boolean = false
+    ) {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return
 
@@ -1552,6 +1758,10 @@ class MobViewModel(
         lastFailedPromptFlow.value = null
         voiceOutputService.stop()
 
+        floatingAssistantFlow.value = floatingAssistantFlow.value.copy(
+            lastSpokenQuery = trimmed,
+            floatingSessionActive = fromFloating
+        )
         overlayStateFlow.value = InteractionOverlayState.THINKING
         isSendingFlow.value = true
 
@@ -1667,6 +1877,9 @@ class MobViewModel(
 
                 overlayStateFlow.value = InteractionOverlayState.NONE
                 destinationFlow.value = MobDestination.CONVERSATION
+                floatingAssistantFlow.value = floatingAssistantFlow.value.copy(
+                    floatingSessionActive = false
+                )
 
                 if (prefs.ttsEnabled) {
                     val auth = authSessionProvider.authState.value
@@ -1717,6 +1930,12 @@ class MobViewModel(
         historySearchQueryFlow.value = ""
         pendingDriveAuthIntentFlow.value = null
         micDeniedBannerFlow.value = false
+        floatingAssistantFlow.value = floatingAssistantFlow.value.copy(
+            lastSpokenQuery = "",
+            floatingSessionActive = false,
+            isMicPickerOpen = false,
+            isVoicePickerOpen = false
+        )
         if (destinationFlow.value == MobDestination.CONVERSATION) {
             destinationFlow.value = MobDestination.HOME
         }
@@ -1834,7 +2053,8 @@ class MobViewModelFactory(
     private val backupCoordinator: DriveBackupCoordinator? = null,
     private val authSessionProvider: AuthSessionProvider = NoOpAuthSessionProvider,
     private val voiceCatalogGateway: VoiceCatalogGateway? = null,
-    private val voiceSampleSource: VoiceSampleSource = NoOpVoiceSampleSource
+    private val voiceSampleSource: VoiceSampleSource = NoOpVoiceSampleSource,
+    private val audioInputDeviceSource: AudioInputDeviceSource = DefaultPhoneOnlyInputSource
 ) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -1848,7 +2068,8 @@ class MobViewModelFactory(
                 backupCoordinator = backupCoordinator,
                 authSessionProvider = authSessionProvider,
                 voiceCatalogGateway = voiceCatalogGateway,
-                voiceSampleSource = voiceSampleSource
+                voiceSampleSource = voiceSampleSource,
+                audioInputDeviceSource = audioInputDeviceSource
             ) as T
         }
         throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")

@@ -349,6 +349,13 @@ export function createVoiceProviderService(options) {
     const apiKey = requireElevenLabsKey();
     const requestedVoiceId = String(voiceId || "").trim();
     const resolvedVoiceId = requestedVoiceId || config.elevenLabsDefaultVoiceId;
+    if (!resolvedVoiceId) {
+      throw new GatewayServiceError(
+        503,
+        "default_voice_not_configured",
+        "ElevenLabs default voice is not configured on the Voice Gateway server; using native Android TextToSpeech."
+      );
+    }
     if (requestedVoiceId) {
       await assertVoiceAuthorizedForUser(requestedVoiceId, uid);
     }

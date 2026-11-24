@@ -12,6 +12,7 @@ import com.example.data.local.MobDatabase
 import com.example.data.repository.ConversationRepository
 import com.example.data.repository.UserPreferencesRepository
 import com.example.data.security.LocalCryptoManager
+import com.example.services.AndroidAudioInputDeviceManager
 import com.example.services.AndroidVoiceSampleManager
 import com.example.services.FirebaseAssistantService
 import com.example.services.HybridSpeechService
@@ -124,6 +125,7 @@ class MobAppContainer private constructor(
             val voiceOutputService = HybridVoiceOutputService(appContext, gatewayClient)
             val voiceSampleManager = AndroidVoiceSampleManager(appContext)
             val assistantService = FirebaseAssistantService()
+            val audioInputDeviceManager = AndroidAudioInputDeviceManager(appContext)
 
             return MobViewModel(
                 conversationRepository = conversationRepository,
@@ -134,7 +136,8 @@ class MobAppContainer private constructor(
                 backupCoordinator = backupRepository,
                 authSessionProvider = authManager,
                 voiceCatalogGateway = gatewayClient,
-                voiceSampleSource = voiceSampleManager
+                voiceSampleSource = voiceSampleManager,
+                audioInputDeviceSource = audioInputDeviceManager
             ) as T
         }
     }

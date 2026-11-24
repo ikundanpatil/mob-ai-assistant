@@ -31,7 +31,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -39,9 +38,11 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.model.InteractionOverlayState
-import com.example.ui.theme.MobBackgroundBlack
+import com.example.ui.theme.MobAccentLavender
+import com.example.ui.theme.MobBorderStrong
 import com.example.ui.theme.MobDivider
-import com.example.ui.theme.MobNavIndicator
+import com.example.ui.theme.MobElevatedControl
+import com.example.ui.theme.MobInkOnAccent
 import com.example.ui.theme.MobSurface
 import com.example.ui.theme.MobTextPrimary
 import com.example.ui.theme.MobTextSecondary
@@ -64,15 +65,15 @@ fun MobInputBar(
     val showCancelButton = isListening || isThinking
     val inputEnabled = !isListening && !isThinking && !isSending
     val canSubmit = draftText.isNotBlank() && inputEnabled
-    val borderWidth = if (highContrastBorders) 1.5.dp else 0.8.dp
-    val borderColor = if (highContrastBorders) MobDivider else MobDivider.copy(alpha = 0.6f)
+    val borderWidth = if (highContrastBorders) 1.5.dp else 1.dp
+    val borderColor = if (highContrastBorders) MobBorderStrong else MobDivider
     val pillShape = RoundedCornerShape(28.dp)
 
     Box(
         modifier = modifier
             .fillMaxWidth()
             .imePadding()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center
     ) {
         Row(
@@ -83,10 +84,41 @@ fun MobInputBar(
                 .clip(pillShape)
                 .background(MobSurface)
                 .border(borderWidth, borderColor, pillShape)
-                .padding(start = 20.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                .padding(horizontal = 6.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            // Left circular Microphone button (matching Chat.png)
+            Box(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .clickable(enabled = !isThinking && !isSending, onClick = onMicClick)
+                    .testTag("mic_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(if (isListening) MobAccentLavender else MobElevatedControl),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = when {
+                            isListening -> Icons.Rounded.Mic
+                            micPermissionDenied -> Icons.Outlined.MicOff
+                            else -> Icons.Outlined.Mic
+                        },
+                        contentDescription = stringResource(R.string.cd_mic_button),
+                        tint = if (isListening) MobInkOnAccent else MobTextPrimary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+
+            // Center text input
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -107,7 +139,7 @@ fun MobInputBar(
                         singleLine = false,
                         maxLines = 4,
                         textStyle = MaterialTheme.typography.bodyLarge.copy(color = MobTextPrimary),
-                        cursorBrush = SolidColor(MobTextPrimary),
+                        cursorBrush = SolidColor(MobAccentLavender),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                         keyboardActions = KeyboardActions(
                             onSend = {
@@ -131,6 +163,7 @@ fun MobInputBar(
                 }
             }
 
+            // Right primary Send / Cancel circular button (lavender pill matching Chat.png)
             if (showCancelButton) {
                 Box(
                     modifier = Modifier
@@ -143,15 +176,15 @@ fun MobInputBar(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(42.dp)
+                            .size(40.dp)
                             .clip(CircleShape)
-                            .background(Color.White),
+                            .background(MobAccentLavender),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = stringResource(R.string.cd_cancel_button),
-                            tint = MobBackgroundBlack,
+                            tint = MobInkOnAccent,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -162,54 +195,25 @@ fun MobInputBar(
                         .minimumInteractiveComponentSize()
                         .size(48.dp)
                         .clip(CircleShape)
-                        .clickable(enabled = !isThinking && !isSending, onClick = onMicClick)
-                        .testTag("mic_button"),
+                        .clickable(enabled = canSubmit, onClick = onSubmit)
+                        .testTag("primary_action_button"),
                     contentAlignment = Alignment.Center
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(42.dp)
+                            .size(40.dp)
                             .clip(CircleShape)
-                            .background(MobNavIndicator),
+                            .background(
+                                if (canSubmit) MobAccentLavender else MobAccentLavender.copy(alpha = 0.88f)
+                            ),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = when {
-                                isListening -> Icons.Rounded.Mic
-                                micPermissionDenied -> Icons.Outlined.MicOff
-                                else -> Icons.Outlined.Mic
-                            },
-                            contentDescription = stringResource(R.string.cd_mic_button),
-                            tint = MobTextPrimary,
-                            modifier = Modifier.size(21.dp)
+                            imageVector = Icons.Rounded.ArrowUpward,
+                            contentDescription = stringResource(R.string.cd_submit_button),
+                            tint = MobInkOnAccent,
+                            modifier = Modifier.size(20.dp)
                         )
-                    }
-                }
-
-                if (canSubmit) {
-                    Box(
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .clickable(onClick = onSubmit)
-                            .testTag("primary_action_button"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(42.dp)
-                                .clip(CircleShape)
-                                .background(Color.White),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.ArrowUpward,
-                                contentDescription = stringResource(R.string.cd_submit_button),
-                                tint = MobBackgroundBlack,
-                                modifier = Modifier.size(21.dp)
-                            )
-                        }
                     }
                 }
             }

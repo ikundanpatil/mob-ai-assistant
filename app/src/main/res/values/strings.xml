@@ -20,19 +20,29 @@
 
     <!-- Figma Redesign Home / Chat / Profile / Settings copy -->
     <string name="home_eyebrow">YOUR PERSONAL ASSISTANT</string>
-    <string name="home_heading">How can I help?</string>
+    <string name="home_heading">What\u2019s on\nyour mind?</string>
+    <string name="home_subtitle_figma">Talk it through. Make it happen.</string>
+    <string name="home_ready_eyebrow">READY WHEN YOU ARE</string>
+    <string name="home_voice_pace">Your voice. Your pace.</string>
+    <string name="home_start_conversation_btn">Start conversation</string>
+    <string name="home_open_chat_btn">Start conversation</string>
     <string name="home_card_title">Start a conversation</string>
-    <string name="home_card_subtitle">Type or speak with MOB.</string>
-    <string name="home_open_chat_btn">Open chat</string>
+    <string name="home_card_subtitle">Talk it through. Make it happen.</string>
     <string name="home_section_your_assistant">Your assistant</string>
     <string name="home_personal_voice">Personal Voice</string>
     <string name="home_conversation_history">Conversation History</string>
 
     <string name="chat_empty_title">Let\u2019s talk.</string>
     <string name="chat_empty_subtitle">Type a message or use your voice.</string>
-    <string name="chat_input_placeholder">Message MOB</string>
+    <string name="chat_input_placeholder">Message MOB\u2026</string>
+    <string name="chat_continue_by_voice">Continue by voice</string>
+    <string name="chat_just_now">Just now</string>
+    <string name="chat_voice_footer_format">Personal Voice \u00b7 %1$s</string>
+    <string name="voice_default_label">MOB Original</string>
 
-    <string name="profile_title">Profile</string>
+    <string name="profile_title">Your space</string>
+    <string name="profile_subtitle">Personal, by design.</string>
+    <string name="profile_section_your_account">Your account</string>
     <string name="mob_account_title">MOB Account</string>
     <string name="mob_account_subtitle">Your personal assistant</string>
     <string name="edit_profile_title">Edit Profile</string>
@@ -40,6 +50,7 @@
     <string name="google_account_title">Google Account</string>
     <string name="account_privacy_title">Account &amp; Privacy</string>
     <string name="section_preferences">Preferences</string>
+    <string name="settings_subtitle">Make MOB feel like you.</string>
     <string name="settings_appearance_value_system">System</string>
     <string name="settings_voice_speech_title">Voice &amp; Speech</string>
     <string name="section_personal_assistant">Personal Assistant</string>
@@ -49,6 +60,8 @@
     <string name="help_support_title">Help &amp; Support</string>
     <string name="privacy_policy_title">Privacy Policy</string>
     <string name="sign_out_title">Sign Out</string>
+    <string name="sign_in_title">Sign In</string>
+    <string name="settings_footer_tagline">MOB \u00b7 Your personal assistant</string>
     <string name="help_support_intro">Ask MOB naturally by typing or tapping the microphone. MOB can answer everyday questions step by step or prepare phone actions for your confirmation.</string>
     <string name="help_support_commands_title">Voice &amp; Command Examples</string>
     <string name="help_support_commands_body">\u2022 \u201cCall Rahul\u201d or \u201cDial 9876543210\u201d\n\u2022 \u201cRemind me to take medicine at 8 PM\u201d\n\u2022 \u201cDirections to nearby pharmacy\u201d\n\u2022 \u201cHow do I pay with UPI?\u201d</string>
@@ -171,18 +184,24 @@
     <string name="settings_stt_engine_label">Speech-to-Text Engine</string>
     <string name="settings_tts_engine_label">Voice Output Evaluation</string>
     <string name="settings_gateway_url_label">HTTPS Voice Gateway URL</string>
-    <string name="settings_gateway_url_desc">Optional HTTPS gateway for short-lived ElevenLabs STT tokens, ElevenLabs voice catalog &amp; personal voices, and ElevenLabs / Fish Audio TTS. Protected requests include your signed-in Firebase ID token and App Check attestation (X-Firebase-AppCheck); native Android voice runs automatically when empty, offline, or Voice Provider consent is off.</string>
+    <string name="settings_gateway_url_desc">Optional HTTPS gateway for short-lived ElevenLabs STT tokens, ElevenLabs voice catalog &amp; personal voices, and ElevenLabs TTS. Protected requests include your signed-in Firebase ID token and App Check attestation (X-Firebase-AppCheck); native Android voice runs automatically when empty, unconfigured, offline, or Voice Provider consent is off.</string>
     <string name="settings_gateway_url_placeholder">https://voice-gateway.example.com</string>
     <string name="settings_gateway_https_valid">HTTPS enforced. Sends X-Firebase-AppCheck and signed-in Firebase ID token when Voice Provider consent is on.</string>
     <string name="settings_gateway_https_invalid">Please enter an https:// URL (HTTP is blocked in release builds).</string>
+    <string name="voice_config_status_title">Cloud Voice Configuration</string>
+    <string name="voice_config_consent_off">Requires setup: Turn on Cloud Voice Providers in Account &amp; Privacy, then enter your HTTPS Voice Gateway URL below. Native Android SpeechRecognizer and TextToSpeech run automatically without credentials.</string>
+    <string name="voice_config_gateway_missing">Requires setup: Enter your HTTPS Voice Gateway URL below to enable ElevenLabs STT, personal voices, or cloning. Server-side ELEVENLABS_API_KEY and ELEVENLABS_DEFAULT_VOICE are optional — native Android voice runs automatically when unavailable.</string>
+    <string name="voice_config_gateway_invalid">Requires setup: Voice Gateway URL must use HTTPS. Falling back to native Android SpeechRecognizer and TextToSpeech.</string>
+    <string name="voice_config_gateway_ready">Voice Gateway URL is set. Server-side ELEVENLABS_API_KEY and ELEVENLABS_DEFAULT_VOICE remain optional — MOB falls back to native Android TextToSpeech whenever cloud voice is unconfigured.</string>
 
     <string name="settings_personal_voice_title">Personal ElevenLabs Voice</string>
-    <string name="settings_personal_voice_signed_out_desc">MOB is using its default voice. Sign in with Google in Profile above to browse, preview, and select an ElevenLabs voice for your account.</string>
+    <string name="settings_personal_voice_signed_out_desc">MOB is using its default voice. Sign in with Google to browse, preview, select, or clone an ElevenLabs voice for your account.</string>
     <string name="settings_personal_voice_using_default">Using MOB\u2019s default voice for spoken replies.</string>
     <string name="settings_personal_voice_active_format">Selected personal voice: %1$s</string>
     <string name="settings_personal_voice_reset_btn">Use Default Voice</string>
-    <string name="settings_personal_voice_consent_needed">Turn on Cloud Voice Providers in Privacy &amp; Data below to load or preview ElevenLabs voices.</string>
-    <string name="settings_personal_voice_gateway_needed">Enter your HTTPS Voice Gateway URL above to load ElevenLabs voices.</string>
+    <string name="settings_personal_voice_consent_needed">Turn on Cloud Voice Providers in Account &amp; Privacy to load or preview ElevenLabs voices.</string>
+    <string name="settings_personal_voice_gateway_needed">Enter your HTTPS Voice Gateway URL in Voice &amp; Speech to load ElevenLabs voices.</string>
+    <string name="personal_voice_config_checklist">Cloud voice requires: Google Sign-In, Cloud Voice Providers consent (Account &amp; Privacy), an HTTPS Voice Gateway URL (Voice &amp; Speech), and server-side ELEVENLABS_API_KEY. ELEVENLABS_DEFAULT_VOICE is optional — native Android TextToSpeech handles default speech automatically.</string>
     <string name="settings_personal_voice_load_btn">Load Voices</string>
     <string name="settings_personal_voice_refresh_btn">Refresh Voices</string>
     <string name="settings_personal_voice_empty">No ElevenLabs voices were returned by your Voice Gateway.</string>
@@ -201,6 +220,8 @@
     <string name="voice_clone_subtitle">Create a personal ElevenLabs voice clone tied to your signed-in MOB account.</string>
     <string name="voice_clone_cloud_disclosure_title">Cloud Processing Disclosure</string>
     <string name="voice_clone_cloud_disclosure_body">Your audio sample is securely transmitted over HTTPS through your Voice Gateway to ElevenLabs for cloud voice cloning. Temporary local recordings on your device are deleted automatically once upload finishes or if you cancel.</string>
+    <string name="voice_clone_config_missing_consent">Configuration required: Turn on Cloud Voice Providers in Account &amp; Privacy before creating a cloud voice clone.</string>
+    <string name="voice_clone_config_missing_gateway">Configuration required: Set a valid HTTPS Voice Gateway URL in Voice &amp; Speech (and ELEVENLABS_API_KEY on your Voice Gateway server) before uploading a voice sample.</string>
     <string name="voice_clone_name_label">Voice name</string>
     <string name="voice_clone_name_placeholder">e.g. Warm Studio Voice</string>
     <string name="voice_clone_desc_label">Description (optional)</string>
@@ -261,9 +282,9 @@
     <string name="privacy_cloud_ai_label">Cloud AI Assistant (Firebase AI Logic)</string>
     <string name="privacy_cloud_ai_desc">When on, MOB sends your typed or spoken prompt and recent conversation context to Firebase AI Logic for reasoning. When off, MOB handles supported commands offline on-device with zero cloud requests.</string>
     <string name="privacy_cloud_voice_label">Cloud Voice Providers (Voice Gateway)</string>
-    <string name="privacy_cloud_voice_desc">Opt-in consent to send live microphone audio or response text to your configured HTTPS Voice Gateway (ElevenLabs / Fish Audio). Off by default — Android on-device STT/TTS runs locally when off.</string>
+    <string name="privacy_cloud_voice_desc">Opt-in consent to send live microphone audio or response text to your configured HTTPS Voice Gateway (ElevenLabs). Off by default — Android on-device STT/TTS runs locally without credentials.</string>
     <string name="privacy_voice_disclosure_title">Audio &amp; Cloud Provider Disclosure</string>
-    <string name="privacy_voice_disclosure_body">Raw microphone recordings are never written to local storage by MOB. When using optional cloud voice providers through a Voice Gateway, provider retention depends on your configured account plan (ElevenLabs Zero Retention Mode is an Enterprise capability, and Fish Audio free/standard tiers may retain inputs).</string>
+    <string name="privacy_voice_disclosure_body">Raw microphone recordings are never written to local storage by MOB. When using optional cloud voice providers through a Voice Gateway, provider retention depends on your configured account plan (ElevenLabs Zero Retention Mode is an Enterprise capability).</string>
     <string name="privacy_clear_history_btn">Clear All Local History (%1$d)</string>
 
     <string name="settings_section_backup">Encrypted Google Drive Backup</string>
@@ -322,4 +343,54 @@
     <string name="settings_section_about">About MOB</string>
     <string name="settings_about_version">MOB Personal Assistant · Version %1$s</string>
     <string name="settings_about_desc">Designed as a calm, voice-first Android companion for everyday tasks, step-by-step guidance, and clear spoken responses.</string>
+
+    <!-- Floating MOB Assistant -->
+    <string name="floating_ready_subtitle">Ready when you are</string>
+    <string name="floating_mic_muted_subtitle">Microphone paused</string>
+    <string name="floating_mic_on">Mic on</string>
+    <string name="floating_mic_off">Mic off</string>
+    <string name="floating_audio_on">Audio on</string>
+    <string name="floating_audio_off">Audio off</string>
+    <string name="floating_settings_label">Settings</string>
+    <string name="floating_talk_cta">Talk to MOB</string>
+    <string name="floating_finish_send_cta">Finish &amp; send</string>
+    <string name="floating_allow_mic_cta">Allow microphone</string>
+    <string name="floating_interrupt_cta">Tap to interrupt</string>
+    <string name="floating_personal_voice_label">Personal Voice</string>
+    <string name="floating_listening_short">Listening</string>
+    <string name="floating_listening_sub">Go ahead\u2026</string>
+    <string name="floating_thinking_short">Thinking</string>
+    <string name="floating_thinking_sub">One moment\u2026</string>
+    <string name="floating_speaking_short">Speaking</string>
+    <string name="floating_error_short">Attention</string>
+    <string name="floating_mic_active_banner">MICROPHONE ACTIVE</string>
+    <string name="floating_preparing_banner">PREPARING A RESPONSE</string>
+    <string name="floating_speaking_banner">MOB IS SPEAKING</string>
+    <string name="floating_error_banner">VOICE STATUS</string>
+    <string name="floating_you_label">YOU</string>
+    <string name="floating_assistant_settings_title">Assistant settings</string>
+    <string name="floating_microphone_title">Microphone</string>
+    <string name="floating_listening_mode_title">Listening mode</string>
+    <string name="floating_mode_tap_title">Tap to talk</string>
+    <string name="floating_mode_tap_sub">Listen after a tap</string>
+    <string name="floating_mode_wake_title">Hello MOB</string>
+    <string name="floating_mode_wake_sub">Wake with \u201cHello MOB\u201d</string>
+    <string name="floating_mode_continuous_title">Continuous</string>
+    <string name="floating_mode_continuous_sub">Listen until you pause the mic</string>
+    <string name="floating_settings_footer_disclosure">Microphone activity is always visible.\nLock-screen access stays permission-based.</string>
+    <string name="floating_wake_limitation_note">Always-on \u201cHello MOB\u201d wake-word and lock-screen listening are unavailable without a dedicated hotword engine, microphone foreground service, and system assistant role. Tap to talk when ready.</string>
+    <string name="floating_continuous_note">Continuous listening runs in-app while MOB is open and unmuted. Stops if backgrounded or locked.</string>
+    <string name="floating_mic_phone_default">Phone microphone</string>
+    <string name="floating_mic_builtin_sub">Built-in \u00b7 Default</string>
+    <string name="floating_mic_none_external">Active Android audio inputs. No external Bluetooth or USB microphone connected.</string>
+    <string name="floating_mic_external_available">Active Android audio inputs available for voice capture.</string>
+    <string name="floating_voice_fallback_note">Android TextToSpeech fallback active. Sign in and configure Voice Gateway for ElevenLabs voices.</string>
+    <string name="floating_voice_balanced_sub">Balanced &amp; natural</string>
+    <string name="floating_voice_cloud_sub">ElevenLabs Personal Voice</string>
+    <string name="floating_voice_load_catalog">Load ElevenLabs voices</string>
+    <string name="floating_voice_open_setup">Open Personal Voice</string>
+    <string name="cd_floating_collapse">Collapse assistant panel</string>
+    <string name="cd_floating_dismiss">Dismiss floating assistant</string>
+    <string name="cd_floating_reopen">Open floating MOB assistant</string>
+    <string name="cd_floating_expand">Expand MOB assistant</string>
 </resources>

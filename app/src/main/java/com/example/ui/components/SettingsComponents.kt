@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -35,13 +36,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -68,11 +66,14 @@ import androidx.core.content.ContextCompat
 import com.example.R
 import com.example.ui.theme.MobAccentLavender
 import com.example.ui.theme.MobBackgroundBlack
+import com.example.ui.theme.MobBorderStrong
 import com.example.ui.theme.MobDivider
+import com.example.ui.theme.MobElevatedControl
 import com.example.ui.theme.MobElevatedSurface
 import com.example.ui.theme.MobError
 import com.example.ui.theme.MobErrorContainer
 import com.example.ui.theme.MobInkOnAccent
+import com.example.ui.theme.MobNavIndicator
 import com.example.ui.theme.MobSuccess
 import com.example.ui.theme.MobSurface
 import com.example.ui.theme.MobTextMuted
@@ -103,8 +104,9 @@ enum class SettingsSubPage {
 fun CircleIconBadge(
     backgroundColor: Color,
     icon: ImageVector,
-    size: Dp = 32.dp,
+    size: Dp = 36.dp,
     iconSize: Dp = 18.dp,
+    iconTint: Color = Color.White,
     modifier: Modifier = Modifier
 ) {
     Box(
@@ -117,7 +119,7 @@ fun CircleIconBadge(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = Color.White,
+            tint = iconTint,
             modifier = Modifier.size(iconSize)
         )
     }
@@ -127,7 +129,8 @@ fun CircleIconBadge(
 fun CircleTextBadge(
     backgroundColor: Color,
     letter: String,
-    size: Dp = 32.dp,
+    size: Dp = 36.dp,
+    textTint: Color = Color.White,
     modifier: Modifier = Modifier
 ) {
     Box(
@@ -143,7 +146,7 @@ fun CircleTextBadge(
                 fontWeight = FontWeight.Bold,
                 fontSize = 15.sp
             ),
-            color = Color.White
+            color = textTint
         )
     }
 }
@@ -156,17 +159,14 @@ fun GroupedCardContainer(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val shape = RoundedCornerShape(cornerRadius)
-    val baseModifier = modifier
-        .fillMaxWidth()
-        .clip(shape)
-        .background(MobSurface)
-    val finalModifier = if (highContrastBorders) {
-        baseModifier.border(1.5.dp, MobDivider, shape)
-    } else {
-        baseModifier
-    }
+    val borderWidth = if (highContrastBorders) 1.5.dp else 1.dp
+    val borderColor = if (highContrastBorders) MobBorderStrong else MobDivider
     Column(
-        modifier = finalModifier,
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(MobSurface)
+            .border(borderWidth, borderColor, shape),
         content = content
     )
 }
@@ -186,7 +186,7 @@ fun SettingsRowItem(
         modifier = modifier
             .fillMaxWidth()
             .minimumInteractiveComponentSize()
-            .heightIn(min = 54.dp)
+            .heightIn(min = 56.dp)
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -239,9 +239,9 @@ fun SettingsRowItem(
 }
 
 @Composable
-fun SettingsInsetDivider(startPadding: Dp = 62.dp) {
+fun SettingsInsetDivider(startPadding: Dp = 66.dp) {
     HorizontalDivider(
-        thickness = 0.8.dp,
+        thickness = 1.dp,
         color = MobDivider,
         modifier = Modifier.padding(start = startPadding, end = 16.dp)
     )
@@ -250,7 +250,7 @@ fun SettingsInsetDivider(startPadding: Dp = 62.dp) {
 @Composable
 fun SettingsFullDivider() {
     HorizontalDivider(
-        thickness = 0.8.dp,
+        thickness = 1.dp,
         color = MobDivider
     )
 }
@@ -283,7 +283,7 @@ fun SettingsSubPageScaffold(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                    .padding(horizontal = 10.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(
@@ -334,12 +334,13 @@ fun SettingsSectionCard(
     borderWidth: Dp,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val shape = RoundedCornerShape(22.dp)
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
+            .clip(shape)
             .background(MobSurface)
-            .border(borderWidth, MobDivider, RoundedCornerShape(20.dp))
+            .border(borderWidth, MobDivider, shape)
             .padding(18.dp)
     ) {
         Row(
@@ -350,7 +351,7 @@ fun SettingsSectionCard(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = MobTextPrimary,
+                tint = MobAccentLavender,
                 modifier = Modifier.size(20.dp)
             )
             Text(
@@ -367,7 +368,7 @@ fun SettingsSectionCard(
 @Composable
 fun SettingsDivider() {
     HorizontalDivider(
-        thickness = 0.8.dp,
+        thickness = 1.dp,
         color = MobDivider,
         modifier = Modifier.padding(vertical = 14.dp)
     )
@@ -388,10 +389,10 @@ fun SettingsOptionRow(
             .fillMaxWidth()
             .minimumInteractiveComponentSize()
             .clip(shape)
-            .background(if (selected) MobElevatedSurface else MobBackgroundBlack.copy(alpha = 0.45f))
+            .background(if (selected) MobNavIndicator else MobElevatedSurface)
             .border(
                 width = borderWidth,
-                color = if (selected) Color.White else MobDivider,
+                color = if (selected) MobAccentLavender else MobDivider,
                 shape = shape
             )
             .clickable(onClick = onClick)
@@ -412,13 +413,34 @@ fun SettingsOptionRow(
                 color = MobTextSecondary
             )
         }
-        Box(
-            modifier = Modifier
-                .size(18.dp)
-                .clip(CircleShape)
-                .background(if (selected) Color.White else Color.Transparent)
-                .border(1.5.dp, if (selected) Color.White else MobTextSecondary, CircleShape)
-        )
+        MobRadioDot(selected = selected)
+    }
+}
+
+@Composable
+fun MobRadioDot(
+    selected: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .size(22.dp)
+            .clip(CircleShape)
+            .border(
+                width = 1.5.dp,
+                color = if (selected) MobAccentLavender else MobTextSecondary,
+                shape = CircleShape
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        if (selected) {
+            Box(
+                modifier = Modifier
+                    .size(10.dp)
+                    .clip(CircleShape)
+                    .background(MobAccentLavender)
+            )
+        }
     }
 }
 
@@ -454,10 +476,10 @@ fun SettingsToggleRow(
             checked = checked,
             onCheckedChange = onCheckedChange,
             colors = SwitchDefaults.colors(
-                checkedThumbColor = MobBackgroundBlack,
-                checkedTrackColor = Color.White,
+                checkedThumbColor = MobInkOnAccent,
+                checkedTrackColor = MobAccentLavender,
                 uncheckedThumbColor = MobTextSecondary,
-                uncheckedTrackColor = MobElevatedSurface,
+                uncheckedTrackColor = MobElevatedControl,
                 uncheckedBorderColor = MobDivider
             )
         )
@@ -478,10 +500,10 @@ fun SettingsPillChoice(
             .minimumInteractiveComponentSize()
             .heightIn(min = 48.dp)
             .clip(shape)
-            .background(if (selected) Color.White else MobElevatedSurface)
+            .background(if (selected) MobAccentLavender else MobElevatedSurface)
             .border(
                 width = borderWidth,
-                color = if (selected) Color.White else MobDivider,
+                color = if (selected) MobAccentLavender else MobDivider,
                 shape = shape
             )
             .clickable(onClick = onClick)
@@ -491,7 +513,7 @@ fun SettingsPillChoice(
         Text(
             text = label,
             style = MaterialTheme.typography.labelLarge,
-            color = if (selected) MobBackgroundBlack else MobTextPrimary,
+            color = if (selected) MobInkOnAccent else MobTextPrimary,
             textAlign = TextAlign.Center
         )
     }
@@ -564,11 +586,11 @@ fun PermissionStatusRow(
                 color = if (granted) MobSuccess else MobWarning
             )
         }
-        OutlinedButton(
+        androidx.compose.material3.OutlinedButton(
             onClick = onAction,
             shape = RoundedCornerShape(999.dp),
             border = BorderStroke(borderWidth, MobDivider),
-            colors = ButtonDefaults.outlinedButtonColors(contentColor = MobTextPrimary),
+            colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(contentColor = MobTextPrimary),
             modifier = Modifier.minimumInteractiveComponentSize()
         ) {
             Text(
@@ -599,7 +621,7 @@ fun settingsTextFieldColors() = OutlinedTextFieldDefaults.colors(
     unfocusedTextColor = MobTextPrimary,
     focusedContainerColor = MobElevatedSurface,
     unfocusedContainerColor = MobElevatedSurface,
-    focusedBorderColor = Color.White,
+    focusedBorderColor = MobAccentLavender,
     unfocusedBorderColor = MobDivider,
     cursorColor = MobAccentLavender
 )

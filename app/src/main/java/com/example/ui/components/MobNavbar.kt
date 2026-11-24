@@ -2,8 +2,10 @@ package com.example.ui.components
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -13,11 +15,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -37,14 +40,20 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.ui.theme.MobAccentLavender
 import com.example.ui.theme.MobBackgroundBlack
+import com.example.ui.theme.MobDivider
+import com.example.ui.theme.MobNavIndicator
+import com.example.ui.theme.MobSurface
 import com.example.ui.theme.MobTextPrimary
 
 @Composable
 fun MobNavbar(
     onLogoClick: () -> Unit,
     onSettingsClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    showReopenFloatingButton: Boolean = false,
+    onReopenFloatingClick: () -> Unit = {}
 ) {
     Row(
         modifier = modifier
@@ -65,13 +74,14 @@ fun MobNavbar(
             verticalAlignment = Alignment.CenterVertically
         ) {
             MobLogo(
-                height = 38.dp,
+                height = 34.dp,
                 contentDescription = stringResource(R.string.cd_mob_logo)
             )
             Spacer(modifier = Modifier.width(12.dp))
             Text(
                 text = stringResource(R.string.app_name),
                 style = MaterialTheme.typography.headlineSmall.copy(
+                    fontSize = 20.sp,
                     fontWeight = FontWeight.SemiBold,
                     letterSpacing = (-0.2).sp
                 ),
@@ -80,26 +90,70 @@ fun MobNavbar(
             )
         }
 
-        IconButton(
-            onClick = onSettingsClick,
-            modifier = Modifier
-                .minimumInteractiveComponentSize()
-                .size(48.dp)
-                .testTag("settings_button")
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Icon(
-                imageVector = Icons.Outlined.Settings,
-                contentDescription = stringResource(R.string.cd_settings_button),
-                tint = MobTextPrimary,
-                modifier = Modifier.size(24.dp)
-            )
+            if (showReopenFloatingButton) {
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onReopenFloatingClick)
+                        .testTag("reopen_floating_assistant_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(CircleShape)
+                            .background(MobNavIndicator)
+                            .border(1.dp, MobAccentLavender.copy(alpha = 0.45f), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.GraphicEq,
+                            contentDescription = stringResource(R.string.cd_floating_reopen),
+                            tint = MobAccentLavender,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onSettingsClick)
+                    .testTag("settings_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(CircleShape)
+                        .background(MobSurface)
+                        .border(1.dp, MobDivider, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Settings,
+                        contentDescription = stringResource(R.string.cd_settings_button),
+                        tint = MobTextPrimary,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+            }
         }
     }
 }
 
 @Composable
 fun MobLogo(
-    height: Dp = 38.dp,
+    height: Dp = 34.dp,
     modifier: Modifier = Modifier,
     contentDescription: String? = null
 ) {
@@ -122,5 +176,6 @@ fun MobLogo(
         modifier = modifier
             .height(height)
             .aspectRatio(ratio = aspectRatio, matchHeightConstraintsFirst = true)
+            .clip(RoundedCornerShape(height * 0.26f))
     )
 }

@@ -17,7 +17,7 @@ export function loadConfig(env = process.env) {
     allowedAppIds: rawAppIds,
     elevenLabsApiKey: (env.ELEVENLABS_API_KEY || "").trim(),
     fishAudioApiKey: (env.FISH_AUDIO_API_KEY || "").trim(),
-    elevenLabsDefaultVoiceId: (env.ELEVENLABS_DEFAULT_VOICE_ID || "21m00Tcm4TlvDq8ikWAM").trim(),
+    elevenLabsDefaultVoiceId: (env.ELEVENLABS_DEFAULT_VOICE_ID || env.ELEVENLABS_DEFAULT_VOICE || "").trim(),
     elevenLabsTtsModel: (env.ELEVENLABS_TTS_MODEL || "eleven_multilingual_v2").trim(),
     fishAudioModel: (env.FISH_AUDIO_MODEL || "speech-1.6").trim(),
     allowInsecureLocalHttp: parseBoolean(env.ALLOW_INSECURE_LOCAL_HTTP, false),

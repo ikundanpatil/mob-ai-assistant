@@ -7,6 +7,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,6 +26,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
@@ -37,13 +39,10 @@ import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Notifications
-import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.VerifiedUser
-import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -55,6 +54,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -62,7 +62,6 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -86,7 +85,6 @@ import com.example.ui.components.CircleTextBadge
 import com.example.ui.components.DeleteCustomVoiceDialog
 import com.example.ui.components.GroupedCardContainer
 import com.example.ui.components.MobLogo
-import com.example.ui.components.SettingsFullDivider
 import com.example.ui.components.SettingsInsetDivider
 import com.example.ui.components.SettingsRowItem
 import com.example.ui.components.SettingsSubPage
@@ -94,23 +92,33 @@ import com.example.ui.components.VoiceCloningOverlay
 import com.example.ui.components.hasAppPermission
 import com.example.ui.components.hasNotificationPermission
 import com.example.ui.theme.MobBackgroundBlack
-import com.example.ui.theme.MobBadgeBlue
-import com.example.ui.theme.MobBadgeGray
-import com.example.ui.theme.MobBadgeGreen
-import com.example.ui.theme.MobBadgeOrange
-import com.example.ui.theme.MobBadgePink
-import com.example.ui.theme.MobBadgePurple
-import com.example.ui.theme.MobBadgeRed
-import com.example.ui.theme.MobBadgeSky
-import com.example.ui.theme.MobBadgeTeal
-import com.example.ui.theme.MobBadgeViolet
+import com.example.ui.theme.MobBadgeBlueBg
+import com.example.ui.theme.MobBadgeBlueFg
+import com.example.ui.theme.MobBadgeGrayBg
+import com.example.ui.theme.MobBadgeGrayFg
+import com.example.ui.theme.MobBadgeGreenBg
+import com.example.ui.theme.MobBadgeGreenFg
+import com.example.ui.theme.MobBadgeOrangeBg
+import com.example.ui.theme.MobBadgeOrangeFg
+import com.example.ui.theme.MobBadgePinkBg
+import com.example.ui.theme.MobBadgePinkFg
+import com.example.ui.theme.MobBadgePurpleBg
+import com.example.ui.theme.MobBadgePurpleFg
+import com.example.ui.theme.MobBadgeRedBg
+import com.example.ui.theme.MobBadgeRedFg
+import com.example.ui.theme.MobBadgeTealBg
+import com.example.ui.theme.MobBadgeTealFg
+import com.example.ui.theme.MobBadgeVioletBg
+import com.example.ui.theme.MobBadgeVioletFg
+import com.example.ui.theme.MobDivider
+import com.example.ui.theme.MobError
+import com.example.ui.theme.MobSurface
 import com.example.ui.theme.MobTextMuted
 import com.example.ui.theme.MobTextPrimary
 import com.example.ui.theme.MobTextSecondary
 import com.example.viewmodel.BackupUiState
 import com.example.viewmodel.PersonalVoiceUiState
 import com.example.viewmodel.VoiceCloningUiState
-
 import kotlinx.coroutines.flow.StateFlow
 
 @Composable
@@ -495,7 +503,9 @@ fun SettingsOverlay(
             onClearError = onClearVoiceCloneError,
             onSubmit = onSubmitVoiceClone,
             onDismiss = onCloseVoiceCloning,
-            recordingElapsedMsFlow = voiceRecordingElapsedMsFlow
+            recordingElapsedMsFlow = voiceRecordingElapsedMsFlow,
+            cloudVoiceConsent = preferences.cloudVoiceConsent,
+            voiceGatewayUrl = preferences.voiceGatewayUrl
         )
     }
 
@@ -520,12 +530,11 @@ private fun SettingsRootView(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val accountSubtitle = if (authState.isSignedIn) {
-        authState.email?.takeIf { it.isNotBlank() }
-            ?: authState.user?.displayName?.takeIf { it.isNotBlank() }
+    val googleTrailing = if (authState.isSignedIn) {
+        authState.email?.takeIf { it.isNotBlank() }?.substringBefore("@")
             ?: stringResource(R.string.settings_account_signed_in_label)
     } else {
-        stringResource(R.string.mob_account_subtitle)
+        null
     }
 
     Box(
@@ -543,33 +552,53 @@ private fun SettingsRootView(
                 .fillMaxSize()
                 .widthIn(max = 680.dp)
         ) {
+            // Top bar matching Settings.png with clear circular back button
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(
-                    onClick = onDismiss,
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    MobLogo(height = 34.dp)
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text(
+                        text = stringResource(R.string.app_name),
+                        style = MaterialTheme.typography.headlineSmall.copy(
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = (-0.2).sp
+                        ),
+                        color = MobTextPrimary
+                    )
+                }
+
+                Box(
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
                         .size(48.dp)
-                        .testTag("close_settings_button")
+                        .clip(CircleShape)
+                        .clickable(onClick = onDismiss)
+                        .testTag("close_settings_button"),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = stringResource(R.string.cd_close_settings),
-                        tint = MobTextPrimary,
-                        modifier = Modifier.size(24.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(CircleShape)
+                            .background(MobSurface)
+                            .border(1.dp, MobDivider, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = stringResource(R.string.cd_close_settings),
+                            tint = MobTextPrimary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = stringResource(R.string.settings_title),
-                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Medium),
-                    color = MobTextPrimary,
-                    modifier = Modifier.semantics { heading() }
-                )
             }
 
             Column(
@@ -577,75 +606,55 @@ private fun SettingsRootView(
                     .weight(1f)
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .padding(horizontal = 18.dp, vertical = 8.dp)
                     .testTag("settings_scroll_container"),
-                verticalArrangement = Arrangement.spacedBy(20.dp)
+                verticalArrangement = Arrangement.spacedBy(22.dp)
             ) {
-                // Top MOB Account + Edit Profile card
-                GroupedCardContainer(
-                    highContrastBorders = highContrastBorders,
-                    cornerRadius = 20.dp
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .minimumInteractiveComponentSize()
-                            .clickable { onNavigateSubPage(SettingsSubPage.MOB_ACCOUNT) }
-                            .padding(horizontal = 16.dp, vertical = 16.dp)
-                            .testTag("settings_mob_account_row"),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        MobLogo(height = 46.dp)
-                        Spacer(modifier = Modifier.width(14.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = stringResource(R.string.mob_account_title),
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium),
-                                color = MobTextPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = accountSubtitle,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MobTextSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Icon(
-                            imageVector = Icons.Rounded.ChevronRight,
-                            contentDescription = null,
-                            tint = MobTextMuted,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-
-                    SettingsFullDivider()
-
-                    SettingsRowItem(
-                        title = stringResource(R.string.edit_profile_title),
-                        trailingValue = preferences.userName.takeIf { it.isNotBlank() },
-                        onClick = { onNavigateSubPage(SettingsSubPage.EDIT_PROFILE) },
-                        modifier = Modifier.testTag("settings_edit_profile_row")
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = stringResource(R.string.settings_title),
+                        style = MaterialTheme.typography.displaySmall.copy(
+                            fontSize = 30.sp,
+                            lineHeight = 36.sp,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = MobTextPrimary,
+                        modifier = Modifier.semantics { heading() }
+                    )
+                    Text(
+                        text = stringResource(R.string.settings_subtitle),
+                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
+                        color = MobTextSecondary
                     )
                 }
 
                 // Account
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     SettingsGroupHeading(stringResource(R.string.section_account))
-                    GroupedCardContainer(highContrastBorders = highContrastBorders) {
+                    GroupedCardContainer(highContrastBorders = highContrastBorders, cornerRadius = 22.dp) {
                         SettingsRowItem(
                             title = stringResource(R.string.google_account_title),
-                            leadingBadge = { CircleTextBadge(MobBadgeBlue, "G") },
+                            trailingValue = googleTrailing,
+                            leadingBadge = {
+                                CircleTextBadge(
+                                    backgroundColor = MobBadgeBlueBg,
+                                    letter = "G",
+                                    textTint = MobBadgeBlueFg
+                                )
+                            },
                             onClick = { onNavigateSubPage(SettingsSubPage.GOOGLE_ACCOUNT) },
                             modifier = Modifier.testTag("settings_google_account_row")
                         )
                         SettingsInsetDivider()
                         SettingsRowItem(
                             title = stringResource(R.string.account_privacy_title),
-                            leadingBadge = { CircleIconBadge(MobBadgeGray, Icons.Outlined.PersonOutline) },
+                            leadingBadge = {
+                                CircleIconBadge(
+                                    backgroundColor = MobBadgeGrayBg,
+                                    icon = Icons.Outlined.VerifiedUser,
+                                    iconTint = MobBadgeGrayFg
+                                )
+                            },
                             onClick = { onNavigateSubPage(SettingsSubPage.ACCOUNT_PRIVACY) },
                             modifier = Modifier.testTag("settings_account_privacy_row")
                         )
@@ -655,24 +664,42 @@ private fun SettingsRootView(
                 // Preferences
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     SettingsGroupHeading(stringResource(R.string.section_preferences))
-                    GroupedCardContainer(highContrastBorders = highContrastBorders) {
+                    GroupedCardContainer(highContrastBorders = highContrastBorders, cornerRadius = 22.dp) {
                         SettingsRowItem(
                             title = stringResource(R.string.settings_section_notifications),
-                            leadingBadge = { CircleIconBadge(MobBadgeRed, Icons.Outlined.Notifications) },
+                            leadingBadge = {
+                                CircleIconBadge(
+                                    backgroundColor = MobBadgeRedBg,
+                                    icon = Icons.Outlined.Notifications,
+                                    iconTint = MobBadgeRedFg
+                                )
+                            },
                             onClick = { onNavigateSubPage(SettingsSubPage.NOTIFICATIONS) },
                             modifier = Modifier.testTag("settings_notifications_row")
                         )
                         SettingsInsetDivider()
                         SettingsRowItem(
                             title = stringResource(R.string.settings_section_permissions),
-                            leadingBadge = { CircleIconBadge(MobBadgeGreen, Icons.Outlined.VerifiedUser) },
+                            leadingBadge = {
+                                CircleIconBadge(
+                                    backgroundColor = MobBadgeGreenBg,
+                                    icon = Icons.Outlined.VerifiedUser,
+                                    iconTint = MobBadgeGreenFg
+                                )
+                            },
                             onClick = { onNavigateSubPage(SettingsSubPage.PERMISSIONS) },
                             modifier = Modifier.testTag("settings_permissions_row")
                         )
                         SettingsInsetDivider()
                         SettingsRowItem(
                             title = stringResource(R.string.settings_section_appearance),
-                            leadingBadge = { CircleIconBadge(MobBadgePink, Icons.Outlined.Contrast) },
+                            leadingBadge = {
+                                CircleIconBadge(
+                                    backgroundColor = MobBadgePinkBg,
+                                    icon = Icons.Outlined.Contrast,
+                                    iconTint = MobBadgePinkFg
+                                )
+                            },
                             trailingValue = stringResource(R.string.settings_appearance_value_system),
                             onClick = { onNavigateSubPage(SettingsSubPage.APPEARANCE) },
                             modifier = Modifier.testTag("settings_appearance_row")
@@ -680,7 +707,13 @@ private fun SettingsRootView(
                         SettingsInsetDivider()
                         SettingsRowItem(
                             title = stringResource(R.string.settings_voice_speech_title),
-                            leadingBadge = { CircleIconBadge(MobBadgePurple, Icons.Outlined.Mic) },
+                            leadingBadge = {
+                                CircleIconBadge(
+                                    backgroundColor = MobBadgePurpleBg,
+                                    icon = Icons.Outlined.Mic,
+                                    iconTint = MobBadgePurpleFg
+                                )
+                            },
                             onClick = { onNavigateSubPage(SettingsSubPage.VOICE_SPEECH) },
                             modifier = Modifier.testTag("settings_voice_speech_row")
                         )
@@ -690,31 +723,55 @@ private fun SettingsRootView(
                 // Personal Assistant
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     SettingsGroupHeading(stringResource(R.string.section_personal_assistant))
-                    GroupedCardContainer(highContrastBorders = highContrastBorders) {
+                    GroupedCardContainer(highContrastBorders = highContrastBorders, cornerRadius = 22.dp) {
                         SettingsRowItem(
                             title = stringResource(R.string.home_personal_voice),
-                            leadingBadge = { CircleIconBadge(MobBadgeBlue, Icons.Rounded.GraphicEq) },
+                            leadingBadge = {
+                                CircleIconBadge(
+                                    backgroundColor = MobBadgeBlueBg,
+                                    icon = Icons.Rounded.GraphicEq,
+                                    iconTint = MobBadgeBlueFg
+                                )
+                            },
                             onClick = { onNavigateSubPage(SettingsSubPage.PERSONAL_VOICE) },
                             modifier = Modifier.testTag("settings_personal_voice_row")
                         )
                         SettingsInsetDivider()
                         SettingsRowItem(
                             title = stringResource(R.string.voice_cloning_title),
-                            leadingBadge = { CircleIconBadge(MobBadgePurple, Icons.Outlined.LibraryMusic) },
+                            leadingBadge = {
+                                CircleIconBadge(
+                                    backgroundColor = MobBadgePinkBg,
+                                    icon = Icons.Outlined.LibraryMusic,
+                                    iconTint = MobBadgePinkFg
+                                )
+                            },
                             onClick = onOpenVoiceCloning,
                             modifier = Modifier.testTag("settings_voice_cloning_row")
                         )
                         SettingsInsetDivider()
                         SettingsRowItem(
                             title = stringResource(R.string.home_conversation_history),
-                            leadingBadge = { CircleIconBadge(MobBadgeOrange, Icons.Outlined.History) },
+                            leadingBadge = {
+                                CircleIconBadge(
+                                    backgroundColor = MobBadgeOrangeBg,
+                                    icon = Icons.Outlined.History,
+                                    iconTint = MobBadgeOrangeFg
+                                )
+                            },
                             onClick = onOpenConversationHistory,
                             modifier = Modifier.testTag("settings_conversation_history_row")
                         )
                         SettingsInsetDivider()
                         SettingsRowItem(
                             title = stringResource(R.string.assistant_preferences_title),
-                            leadingBadge = { CircleIconBadge(MobBadgeTeal, Icons.Outlined.Tune) },
+                            leadingBadge = {
+                                CircleIconBadge(
+                                    backgroundColor = MobBadgeTealBg,
+                                    icon = Icons.Outlined.Tune,
+                                    iconTint = MobBadgeTealFg
+                                )
+                            },
                             onClick = { onNavigateSubPage(SettingsSubPage.ASSISTANT_PREFERENCES) },
                             modifier = Modifier.testTag("settings_assistant_preferences_row")
                         )
@@ -724,11 +781,15 @@ private fun SettingsRootView(
                 // Resources
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     SettingsGroupHeading(stringResource(R.string.section_resources))
-                    GroupedCardContainer(highContrastBorders = highContrastBorders) {
+                    GroupedCardContainer(highContrastBorders = highContrastBorders, cornerRadius = 22.dp) {
                         SettingsRowItem(
                             title = stringResource(R.string.help_support_title),
                             leadingBadge = {
-                                CircleIconBadge(MobBadgeSky, Icons.AutoMirrored.Outlined.HelpOutline)
+                                CircleIconBadge(
+                                    backgroundColor = MobBadgeBlueBg,
+                                    icon = Icons.AutoMirrored.Outlined.HelpOutline,
+                                    iconTint = MobBadgeBlueFg
+                                )
                             },
                             onClick = { onNavigateSubPage(SettingsSubPage.HELP_SUPPORT) },
                             modifier = Modifier.testTag("settings_help_support_row")
@@ -736,58 +797,62 @@ private fun SettingsRootView(
                         SettingsInsetDivider()
                         SettingsRowItem(
                             title = stringResource(R.string.privacy_policy_title),
-                            leadingBadge = { CircleIconBadge(MobBadgeGray, Icons.Outlined.Lock) },
+                            leadingBadge = {
+                                CircleIconBadge(
+                                    backgroundColor = MobBadgeGrayBg,
+                                    icon = Icons.Outlined.Lock,
+                                    iconTint = MobBadgeGrayFg
+                                )
+                            },
                             onClick = { onNavigateSubPage(SettingsSubPage.PRIVACY_POLICY) },
                             modifier = Modifier.testTag("settings_privacy_policy_row")
                         )
                         SettingsInsetDivider()
                         SettingsRowItem(
                             title = stringResource(R.string.settings_section_about),
-                            leadingBadge = { CircleIconBadge(MobBadgeViolet, Icons.Outlined.Info) },
+                            leadingBadge = {
+                                CircleIconBadge(
+                                    backgroundColor = MobBadgeVioletBg,
+                                    icon = Icons.Outlined.Info,
+                                    iconTint = MobBadgeVioletFg
+                                )
+                            },
                             onClick = { onNavigateSubPage(SettingsSubPage.ABOUT_MOB) },
                             modifier = Modifier.testTag("settings_about_mob_row")
                         )
                     }
                 }
 
-                // Bottom Sign Out card
-                GroupedCardContainer(highContrastBorders = highContrastBorders) {
+                // Sign Out / Sign In card matching Settings full scroll screenshot
+                GroupedCardContainer(highContrastBorders = highContrastBorders, cornerRadius = 22.dp) {
                     SettingsRowItem(
-                        title = stringResource(R.string.sign_out_title),
-                        leadingBadge = {
-                            CircleIconBadge(MobBadgeRed, Icons.AutoMirrored.Outlined.Logout)
+                        title = if (authState.isSignedIn) {
+                            stringResource(R.string.sign_out_title)
+                        } else {
+                            stringResource(R.string.sign_in_title)
                         },
-                        showChevron = false,
+                        titleColor = if (authState.isSignedIn) MobError else MobTextPrimary,
+                        leadingBadge = {
+                            CircleIconBadge(
+                                backgroundColor = if (authState.isSignedIn) MobBadgeRedBg else MobBadgeBlueBg,
+                                icon = Icons.AutoMirrored.Outlined.Logout,
+                                iconTint = if (authState.isSignedIn) MobBadgeRedFg else MobBadgeBlueFg
+                            )
+                        },
                         onClick = onSignOutClick,
                         modifier = Modifier.testTag("settings_sign_out_row")
                     )
                 }
 
-                // Centered MOB Branding Footer matching Settings screenshot
-                Column(
+                Text(
+                    text = stringResource(R.string.settings_footer_tagline),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MobTextMuted,
+                    textAlign = TextAlign.Center,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 6.dp, bottom = 24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(
-                        text = stringResource(R.string.app_name),
-                        style = MaterialTheme.typography.headlineMedium.copy(
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 0.5.sp
-                        ),
-                        color = MobTextMuted,
-                        textAlign = TextAlign.Center
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = stringResource(R.string.mob_account_subtitle),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MobTextMuted,
-                        textAlign = TextAlign.Center
-                    )
-                }
+                        .padding(top = 4.dp, bottom = 26.dp)
+                )
             }
         }
     }
@@ -797,10 +862,10 @@ private fun SettingsRootView(
 private fun SettingsGroupHeading(title: String) {
     Text(
         text = title,
-        style = MaterialTheme.typography.titleMedium,
+        style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.5.sp),
         color = MobTextSecondary,
         modifier = Modifier
-            .padding(start = 6.dp)
+            .padding(start = 4.dp)
             .semantics { heading() }
     )
 }

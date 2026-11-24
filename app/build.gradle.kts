@@ -86,7 +86,30 @@ android {
 secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
-  ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
+  ignoreList.addAll(
+    listOf(
+      "FIREBASE_APPCHECK_DEBUG_TOKEN",
+      "ALLOW_INSECURE_LOCAL_HTTP",
+      "ELEVENLABS_API_KEY",
+      "ELEVENLABS_DEFAULT_VOICE",
+      "ELEVENLABS_DEFAULT_VOICE_ID",
+      "ELEVENLABS_TTS_MODEL",
+      "FIREBASE_ALLOWED_APP_IDS",
+      "FIREBASE_PROJECT_ID",
+      "FIREBASE_PROJECT_NUMBER",
+      "FIRESTORE_DATABASE_ID",
+      "FISH_AUDIO_API_KEY",
+      "FISH_AUDIO_MODEL",
+      "MAX_CLONE_FILE_BYTES",
+      "OWNERSHIP_STORE_MODE",
+      "RATE_LIMIT_MAX_REQUESTS",
+      "RATE_LIMIT_WINDOW_MS",
+      "TRUST_PROXY",
+      "UPSTREAM_TIMEOUT_MS",
+      "VOICE_OWNERSHIP_COLLECTION",
+      "VOICE_OWNERSHIP_STORE_PATH",
+    )
+  )
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }

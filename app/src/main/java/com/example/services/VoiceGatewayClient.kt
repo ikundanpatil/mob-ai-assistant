@@ -167,6 +167,13 @@ class VoiceGatewayClient internal constructor(
                     response.code in 300..399 -> GatewayResult.Unavailable(
                         "Voice Gateway health check redirected unexpectedly (HTTP ${response.code})."
                     )
+                    response.code == 503 -> GatewayResult.Unavailable(
+                        parseServiceUnavailableMessage(
+                            response = response,
+                            actionLabel = "Voice Gateway",
+                            fallbackSuffix = "."
+                        )
+                    )
                     response.code in TIMEOUT_AND_GATEWAY_CODES -> GatewayResult.Unavailable(
                         "Voice Gateway health check timed out or upstream unavailable (HTTP ${response.code})."
                     )
@@ -246,6 +253,13 @@ class VoiceGatewayClient internal constructor(
                     )
                     response.code in 300..399 -> GatewayResult.Unavailable(
                         "Voice Gateway redirected unexpectedly (HTTP ${response.code}); using Android SpeechRecognizer."
+                    )
+                    response.code == 503 -> GatewayResult.Unavailable(
+                        parseServiceUnavailableMessage(
+                            response = response,
+                            actionLabel = "Cloud speech-to-text",
+                            fallbackSuffix = "; using Android SpeechRecognizer."
+                        )
                     )
                     response.code in TIMEOUT_AND_GATEWAY_CODES -> GatewayResult.Unavailable(
                         "Voice Gateway timed out (HTTP ${response.code}); using Android SpeechRecognizer."
@@ -355,6 +369,13 @@ class VoiceGatewayClient internal constructor(
                     response.code in setOf(404, 405, 501) -> GatewayResult.Unavailable(
                         "Your Voice Gateway does not expose the voice catalog endpoint (GET /v1/voice/voices, HTTP ${response.code}).",
                         endpointMissing = true
+                    )
+                    response.code == 503 -> GatewayResult.Unavailable(
+                        parseServiceUnavailableMessage(
+                            response = response,
+                            actionLabel = "ElevenLabs voice catalog",
+                            fallbackSuffix = "."
+                        )
                     )
                     response.code in TIMEOUT_AND_GATEWAY_CODES -> GatewayResult.Unavailable(
                         "Voice catalog request timed out or upstream unavailable (HTTP ${response.code})."
@@ -504,6 +525,13 @@ class VoiceGatewayClient internal constructor(
                     response.code == 415 || response.code == 422 -> GatewayResult.Unavailable(
                         "Voice Gateway rejected the audio sample format or quality (HTTP ${response.code})."
                     )
+                    response.code == 503 -> GatewayResult.Unavailable(
+                        parseServiceUnavailableMessage(
+                            response = response,
+                            actionLabel = "Cloud voice cloning",
+                            fallbackSuffix = "."
+                        )
+                    )
                     response.code in TIMEOUT_AND_GATEWAY_CODES -> GatewayResult.Unavailable(
                         "Voice cloning request timed out or upstream unavailable (HTTP ${response.code})."
                     )
@@ -599,6 +627,13 @@ class VoiceGatewayClient internal constructor(
                     response.code in setOf(404, 405, 501) -> GatewayResult.Unavailable(
                         "Voice Gateway does not support remote voice deletion (DELETE /v1/voice/{voiceId}, HTTP ${response.code}).",
                         endpointMissing = true
+                    )
+                    response.code == 503 -> GatewayResult.Unavailable(
+                        parseServiceUnavailableMessage(
+                            response = response,
+                            actionLabel = "Custom voice deletion",
+                            fallbackSuffix = "."
+                        )
                     )
                     response.code in TIMEOUT_AND_GATEWAY_CODES -> GatewayResult.Unavailable(
                         "Voice deletion request timed out or upstream unavailable (HTTP ${response.code})."
@@ -717,6 +752,13 @@ class VoiceGatewayClient internal constructor(
                     response.code in setOf(404, 405, 501) -> GatewayResult.Unavailable(
                         "Voice Gateway TTS endpoint is unavailable (HTTP ${response.code}); using Android TextToSpeech.",
                         endpointMissing = true
+                    )
+                    response.code == 503 -> GatewayResult.Unavailable(
+                        parseServiceUnavailableMessage(
+                            response = response,
+                            actionLabel = "Cloud voice synthesis",
+                            fallbackSuffix = "; using Android TextToSpeech."
+                        )
                     )
                     response.code in TIMEOUT_AND_GATEWAY_CODES -> GatewayResult.Unavailable(
                         "Voice Gateway TTS timed out (HTTP ${response.code}); using Android TextToSpeech."
@@ -853,6 +895,13 @@ class VoiceGatewayClient internal constructor(
             "Voice preview audio endpoint is unavailable (HTTP ${response.code}).",
             endpointMissing = true
         )
+        response.code == 503 -> GatewayResult.Unavailable(
+            parseServiceUnavailableMessage(
+                response = response,
+                actionLabel = "Voice preview",
+                fallbackSuffix = "."
+            )
+        )
         response.code in TIMEOUT_AND_GATEWAY_CODES -> GatewayResult.Unavailable(
             "Voice preview request timed out or upstream unavailable (HTTP ${response.code})."
         )
@@ -900,6 +949,29 @@ class VoiceGatewayClient internal constructor(
         val snippet = runCatching { response.peekBody(1024L).string() }.getOrNull().orEmpty().lowercase()
         if (snippet.contains("voice_forbidden")) return false
         return snippet.contains("app_check") || snippet.contains("appcheck")
+    }
+
+    private fun parseServiceUnavailableMessage(
+        response: Response,
+        actionLabel: String,
+        fallbackSuffix: String
+    ): String {
+        val raw = runCatching { response.body?.string().orEmpty() }.getOrDefault("")
+        val fields = parseTopLevelJsonFields(raw)
+        val errorCode = fields?.strings?.get("error")?.trim().orEmpty()
+        val serverMessage = fields?.strings?.get("message")?.trim().orEmpty()
+        return when (errorCode) {
+            "provider_not_configured" ->
+                "Cloud voice requires ELEVENLABS_API_KEY configuration on the Voice Gateway server (HTTP 503)$fallbackSuffix"
+            "default_voice_not_configured" ->
+                "Cloud default voice is not configured on Voice Gateway (HTTP 503)$fallbackSuffix"
+            else -> if (serverMessage.isNotEmpty()) {
+                val base = serverMessage.trimEnd('.')
+                "$base (HTTP 503)$fallbackSuffix"
+            } else {
+                "$actionLabel requires configuration or is temporarily unavailable (HTTP 503)$fallbackSuffix"
+            }
+        }
     }
 
     private fun formatNetworkExceptionMessage(e: Exception, fallback: String): String = when (e) {
@@ -1211,7 +1283,7 @@ class VoiceGatewayClient internal constructor(
         private const val MAX_VOICE_NAME_CHARS = 60
         private const val MAX_VOICE_DESC_CHARS = 240
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
-        private val TIMEOUT_AND_GATEWAY_CODES = setOf(408, 502, 503, 504)
+        private val TIMEOUT_AND_GATEWAY_CODES = setOf(408, 502, 504)
 
         private fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)
