@@ -210,6 +210,10 @@
     <string name="voice_clone_stop_record_btn">Stop Recording (%1$s)</string>
     <string name="voice_clone_cancel_record_btn">Cancel</string>
     <string name="voice_clone_pick_file_btn">Choose Audio File</string>
+    <string name="voice_clone_play_sample_btn">Listen</string>
+    <string name="voice_clone_stop_sample_btn">Stop</string>
+    <string name="cd_play_staged_sample">Listen to recorded or selected voice sample</string>
+    <string name="cd_stop_staged_sample">Stop playing voice sample</string>
     <string name="voice_clone_discard_sample_btn">Remove</string>
     <string name="voice_clone_consent_checkbox">I confirm that the speaker has explicitly consented to creating and using this ElevenLabs voice clone.</string>
     <string name="voice_clone_create_btn">Create Custom Voice</string>

@@ -755,12 +755,18 @@ class VoiceGatewayClient internal constructor(
         previewUrl: String,
         targetFile: File
     ): GatewayResult<File> = withContext(Dispatchers.IO) {
-        val cleanPreview = when (val v = validateGatewayUrl(previewUrl)) {
+        val cleanGateway = (validateGatewayUrl(gatewayUrl) as? GatewayUrlValidation.Valid)?.normalizedBaseUrl
+        val rawPreview = previewUrl.trim()
+        val resolvedPreviewInput = when {
+            rawPreview.isEmpty() -> ""
+            rawPreview.startsWith("/") && cleanGateway != null -> "$cleanGateway$rawPreview"
+            else -> rawPreview
+        }
+        val cleanPreview = when (val v = validateGatewayUrl(resolvedPreviewInput)) {
             GatewayUrlValidation.Empty -> return@withContext GatewayResult.Unavailable("Voice preview URL is missing.")
             is GatewayUrlValidation.Invalid -> return@withContext GatewayResult.Unavailable(v.reason)
             is GatewayUrlValidation.Valid -> v.normalizedBaseUrl
         }
-        val cleanGateway = (validateGatewayUrl(gatewayUrl) as? GatewayUrlValidation.Valid)?.normalizedBaseUrl
         val attachGatewayAuth = cleanGateway != null && isSameOrigin(cleanGateway, cleanPreview)
 
         val initialToken = if (attachGatewayAuth) {

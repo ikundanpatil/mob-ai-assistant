@@ -125,6 +125,21 @@ export class FileOwnershipStore {
     return result;
   }
 
+  async getOwnerMap(voiceIds) {
+    await this._ensureLoaded();
+    const map = new Map();
+    if (!Array.isArray(voiceIds)) return map;
+    for (const rawId of voiceIds) {
+      const cleanId = String(rawId || "").trim();
+      if (!cleanId) continue;
+      const rec = this._voices.get(cleanId);
+      if (rec) {
+        map.set(cleanId, rec.ownerUid);
+      }
+    }
+    return map;
+  }
+
   async isKnownCustomVoice(voiceId) {
     await this._ensureLoaded();
     return this._voices.has(String(voiceId || "").trim());

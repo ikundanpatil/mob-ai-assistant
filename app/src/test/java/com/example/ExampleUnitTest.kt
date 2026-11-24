@@ -804,6 +804,9 @@ class ExampleUnitTest {
             upsertConversations(conversations)
             insertMessages(messages)
         }
+
+        override suspend fun getBackupEstimateRow(ownerUid: String): com.example.data.local.BackupEstimateRow =
+            com.example.data.local.BackupEstimateRow()
     }
 
     private class SignedInTestAuthProvider(uid: String) : AuthSessionProvider {

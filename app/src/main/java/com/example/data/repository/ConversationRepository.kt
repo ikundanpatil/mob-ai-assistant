@@ -12,6 +12,8 @@ import com.example.model.DeviceAction
 import com.example.model.DeviceActionType
 import com.example.model.InteractionMode
 import com.example.model.MessageSender
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,6 +22,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 data class DecryptedHistorySnapshot(
@@ -31,7 +34,9 @@ data class DecryptedHistorySnapshot(
 class ConversationRepository(
     private val dao: ConversationDao,
     private val cryptoManager: LocalCryptoManager = LocalCryptoManager(),
-    initialOwnerUid: String? = null
+    initialOwnerUid: String? = null,
+    private val cpuDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) {
     val encryptionStatus: StateFlow<LocalEncryptionStatus> = cryptoManager.status
 
@@ -151,38 +156,60 @@ class ConversationRepository(
         dao.clearAllHistory(uid)
     }
 
+    suspend fun estimateLocalBackupSizeBytes(): Long = withContext(ioDispatcher) {
+        val uid = requireAuthenticatedUid()
+        val metrics = dao.getBackupEstimateRow(uid)
+        val approxTitleBytes =
+            ((metrics.totalTitleChars - (metrics.conversationCount * 40L)).coerceAtLeast(0L) * 3L) / 4L
+        val approxMessageBytes =
+            ((metrics.totalMessageChars - (metrics.messageCount * 40L)).coerceAtLeast(0L) * 3L) / 4L
+        val rawPayloadBytes = 450L +
+            (metrics.conversationCount * 160L) +
+            (metrics.messageCount * 190L) +
+            approxTitleBytes +
+            approxMessageBytes
+        ((rawPayloadBytes * 4L) / 3L) + 800L
+    }
+
     /**
      * Non-destructive upgrade path: encrypts pre-existing plaintext rows in Room
      * without dropping, resetting, or altering any row's ownerUid. Safe to run repeatedly.
      */
     suspend fun migrateLegacyPlaintextRecords(): Int {
-        val conversations = dao.getAllConversationsForEncryptionMigrationOnce()
-        val messages = dao.getAllMessagesForEncryptionMigrationOnce()
-
-        val updatedConversations = conversations.mapNotNull { conv ->
-            if (cryptoManager.isEncryptedEnvelope(conv.title)) {
-                null
-            } else {
-                conv.copy(title = cryptoManager.encrypt(conv.title))
-            }
+        val (conversations, messages) = withContext(ioDispatcher) {
+            dao.getAllConversationsForEncryptionMigrationOnce() to
+                dao.getAllMessagesForEncryptionMigrationOnce()
         }
-        val updatedMessages = messages.mapNotNull { msg ->
-            val needsContent = !cryptoManager.isEncryptedEnvelope(msg.content)
-            val needsLabel = msg.actionLabel != null && !cryptoManager.isEncryptedEnvelope(msg.actionLabel)
-            val needsPayload = msg.actionPayload != null && !cryptoManager.isEncryptedEnvelope(msg.actionPayload)
-            if (!needsContent && !needsLabel && !needsPayload) {
-                null
-            } else {
-                msg.copy(
-                    content = if (needsContent) cryptoManager.encrypt(msg.content) else msg.content,
-                    actionLabel = if (needsLabel) cryptoManager.encryptNullable(msg.actionLabel) else msg.actionLabel,
-                    actionPayload = if (needsPayload) cryptoManager.encryptNullable(msg.actionPayload) else msg.actionPayload
-                )
+
+        val (updatedConversations, updatedMessages) = withContext(cpuDispatcher) {
+            val convs = conversations.mapNotNull { conv ->
+                if (cryptoManager.isEncryptedEnvelope(conv.title)) {
+                    null
+                } else {
+                    conv.copy(title = cryptoManager.encrypt(conv.title))
+                }
             }
+            val msgs = messages.mapNotNull { msg ->
+                val needsContent = !cryptoManager.isEncryptedEnvelope(msg.content)
+                val needsLabel = msg.actionLabel != null && !cryptoManager.isEncryptedEnvelope(msg.actionLabel)
+                val needsPayload = msg.actionPayload != null && !cryptoManager.isEncryptedEnvelope(msg.actionPayload)
+                if (!needsContent && !needsLabel && !needsPayload) {
+                    null
+                } else {
+                    msg.copy(
+                        content = if (needsContent) cryptoManager.encrypt(msg.content) else msg.content,
+                        actionLabel = if (needsLabel) cryptoManager.encryptNullable(msg.actionLabel) else msg.actionLabel,
+                        actionPayload = if (needsPayload) cryptoManager.encryptNullable(msg.actionPayload) else msg.actionPayload
+                    )
+                }
+            }
+            convs to msgs
         }
 
         if (updatedConversations.isNotEmpty() || updatedMessages.isNotEmpty()) {
-            dao.upsertConversationsAndMessages(updatedConversations, updatedMessages)
+            withContext(ioDispatcher) {
+                dao.upsertConversationsAndMessages(updatedConversations, updatedMessages)
+            }
         }
         return updatedConversations.size + updatedMessages.size
     }
@@ -194,40 +221,47 @@ class ConversationRepository(
      */
     suspend fun exportDecryptedSnapshot(): DecryptedHistorySnapshot {
         val uid = requireAuthenticatedUid()
-        val conversations = dao.getAllConversationsOnce(uid)
-            .filter { it.ownerUid == uid && it.ownerUid.isNotBlank() }
-        val ownedConvIds = conversations.mapTo(HashSet()) { it.id }
-        val messages = dao.getAllMessagesOnce(uid)
-            .filter { it.ownerUid == uid && it.ownerUid.isNotBlank() && it.conversationId in ownedConvIds }
-
-        val decryptedMessages = messages.map { entity ->
-            entity.toDomainStrict()
+        val (conversations, messages) = withContext(ioDispatcher) {
+            val convs = dao.getAllConversationsOnce(uid)
+                .filter { it.ownerUid == uid && it.ownerUid.isNotBlank() }
+            val ownedConvIds = convs.mapTo(HashSet()) { it.id }
+            val msgs = dao.getAllMessagesOnce(uid)
+                .filter { it.ownerUid == uid && it.ownerUid.isNotBlank() && it.conversationId in ownedConvIds }
+            convs to msgs
         }
-        val previewByConv = decryptedMessages
-            .groupBy { it.conversationId }
-            .mapValues { (_, list) -> list.maxByOrNull { it.timestamp }?.content.orEmpty() }
 
-        val decryptedConversations = conversations.map { conv ->
-            ConversationSummary(
-                id = conv.id,
-                title = cryptoManager.decryptStrict(conv.title),
-                lastMessagePreview = previewByConv[conv.id].orEmpty(),
-                createdAt = conv.createdAt,
-                updatedAt = conv.updatedAt
+        return withContext(cpuDispatcher) {
+            val decryptedMessages = messages.map { entity ->
+                entity.toDomainStrict()
+            }
+            val previewByConv = decryptedMessages
+                .groupBy { it.conversationId }
+                .mapValues { (_, list) -> list.maxByOrNull { it.timestamp }?.content.orEmpty() }
+
+            val decryptedConversations = conversations.map { conv ->
+                ConversationSummary(
+                    id = conv.id,
+                    title = cryptoManager.decryptStrict(conv.title),
+                    lastMessagePreview = previewByConv[conv.id].orEmpty(),
+                    createdAt = conv.createdAt,
+                    updatedAt = conv.updatedAt
+                )
+            }
+            DecryptedHistorySnapshot(
+                conversations = decryptedConversations,
+                messages = decryptedMessages
             )
         }
-        return DecryptedHistorySnapshot(
-            conversations = decryptedConversations,
-            messages = decryptedMessages
-        )
     }
 
     suspend fun countConflictingConversationIds(incomingIds: Set<String>): Int {
         if (incomingIds.isEmpty()) return 0
         val uid = activeOwnerUidFlow.value?.takeIf { it.isNotBlank() } ?: return 0
-        val existingIds = dao.getAllConversationsOnce(uid)
-            .filter { it.ownerUid == uid && it.ownerUid.isNotBlank() }
-            .mapTo(HashSet()) { it.id }
+        val existingIds = withContext(ioDispatcher) {
+            dao.getAllConversationsOnce(uid)
+                .filter { it.ownerUid == uid && it.ownerUid.isNotBlank() }
+                .mapTo(HashSet()) { it.id }
+        }
         return incomingIds.count { it in existingIds }
     }
 

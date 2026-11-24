@@ -16,8 +16,26 @@ data class ConversationWithPreviewRow(
     val ownerUid: String = ""
 )
 
+data class BackupEstimateRow(
+    val conversationCount: Int = 0,
+    val messageCount: Int = 0,
+    val totalTitleChars: Long = 0L,
+    val totalMessageChars: Long = 0L
+)
+
 @Dao
 interface ConversationDao {
+    @Query(
+        """
+        SELECT
+            (SELECT COUNT(*) FROM conversations WHERE ownerUid = :ownerUid AND :ownerUid != '') AS conversationCount,
+            (SELECT COUNT(*) FROM messages WHERE ownerUid = :ownerUid AND :ownerUid != '') AS messageCount,
+            (SELECT COALESCE(SUM(LENGTH(title)), 0) FROM conversations WHERE ownerUid = :ownerUid AND :ownerUid != '') AS totalTitleChars,
+            (SELECT COALESCE(SUM(LENGTH(content) + COALESCE(LENGTH(actionLabel), 0) + COALESCE(LENGTH(actionPayload), 0)), 0) FROM messages WHERE ownerUid = :ownerUid AND :ownerUid != '') AS totalMessageChars
+        """
+    )
+    suspend fun getBackupEstimateRow(ownerUid: String): BackupEstimateRow
+
     @Query(
         """
         SELECT c.id, c.title, c.createdAt, c.updatedAt, c.ownerUid,

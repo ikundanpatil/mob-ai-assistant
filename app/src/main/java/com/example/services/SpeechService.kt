@@ -7,8 +7,6 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -22,6 +20,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -187,22 +186,71 @@ private class AndroidPcmAudioCapture(
     }
 }
 
-class AndroidSpeechService(context: Context) : SpeechService, NativeSpeechDelegate {
-    private val appContext = context.applicationContext
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private var recognizer: SpeechRecognizer? = null
+internal interface SpeechRecognizerAdapter {
+    fun setRecognitionListener(listener: RecognitionListener)
+    fun startListening(recognizerIntent: Intent)
+    fun stopListening()
+    fun cancel()
+    fun destroy()
+}
+
+internal interface SpeechRecognizerAdapterFactory {
+    fun isRecognitionAvailable(): Boolean
+    fun create(): SpeechRecognizerAdapter
+}
+
+private class AndroidSpeechRecognizerAdapterFactory(
+    private val appContext: Context
+) : SpeechRecognizerAdapterFactory {
+    override fun isRecognitionAvailable(): Boolean =
+        SpeechRecognizer.isRecognitionAvailable(appContext)
+
+    override fun create(): SpeechRecognizerAdapter =
+        AndroidSpeechRecognizerAdapter(SpeechRecognizer.createSpeechRecognizer(appContext))
+}
+
+private class AndroidSpeechRecognizerAdapter(
+    private val recognizer: SpeechRecognizer
+) : SpeechRecognizerAdapter {
+    override fun setRecognitionListener(listener: RecognitionListener) =
+        recognizer.setRecognitionListener(listener)
+
+    override fun startListening(recognizerIntent: Intent) =
+        recognizer.startListening(recognizerIntent)
+
+    override fun stopListening() = recognizer.stopListening()
+
+    override fun cancel() = recognizer.cancel()
+
+    override fun destroy() = recognizer.destroy()
+}
+
+class AndroidSpeechService internal constructor(
+    private val recognizerFactory: SpeechRecognizerAdapterFactory,
+    private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+    private val stopFallbackTimeoutMs: Long = DEFAULT_STOP_FALLBACK_TIMEOUT_MS
+) : SpeechService, NativeSpeechDelegate {
+
+    constructor(context: Context) : this(
+        recognizerFactory = AndroidSpeechRecognizerAdapterFactory(context.applicationContext)
+    )
+
+    private val scope = CoroutineScope(SupervisorJob() + mainDispatcher)
+    private var recognizer: SpeechRecognizerAdapter? = null
     private var onFinalCallback: ((String) -> Unit)? = null
     private var firstRmsValue: Float? = null
     private var latestPartial: String = ""
     private var preservedPrefix: String = ""
+    private var stopFallbackJob: Job? = null
+    private var sessionToken: Long = 0L
 
     private val _state = MutableStateFlow(
-        SpeechState(isAvailable = SpeechRecognizer.isRecognitionAvailable(appContext))
+        SpeechState(isAvailable = recognizerFactory.isRecognitionAvailable())
     )
     override val state: StateFlow<SpeechState> = _state.asStateFlow()
 
     override fun isRecognitionAvailable(): Boolean =
-        SpeechRecognizer.isRecognitionAvailable(appContext)
+        recognizerFactory.isRecognitionAvailable()
 
     override fun startListening(
         providerMode: SttProviderMode,
@@ -224,13 +272,16 @@ class AndroidSpeechService(context: Context) : SpeechService, NativeSpeechDelega
         notice: String?,
         onFinalResult: (String) -> Unit
     ) {
-        mainHandler.post {
+        scope.launch {
+            stopFallbackJob?.cancel()
+            stopFallbackJob = null
+            sessionToken += 1L
             onFinalCallback = onFinalResult
             firstRmsValue = null
             latestPartial = ""
             preservedPrefix = prefix.trim()
 
-            if (!SpeechRecognizer.isRecognitionAvailable(appContext)) {
+            if (!recognizerFactory.isRecognitionAvailable()) {
                 _state.update {
                     it.copy(
                         isAvailable = false,
@@ -240,13 +291,14 @@ class AndroidSpeechService(context: Context) : SpeechService, NativeSpeechDelega
                         errorMessage = "On-device speech recognition is unavailable on this device. Please type your message below."
                     )
                 }
-                return@post
+                return@launch
             }
 
             try {
                 recognizer?.destroy()
-                val sr = SpeechRecognizer.createSpeechRecognizer(appContext)
-                sr.setRecognitionListener(createListener())
+                val sr = recognizerFactory.create()
+                val token = sessionToken
+                sr.setRecognitionListener(createListener(token))
                 recognizer = sr
 
                 val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
@@ -274,7 +326,8 @@ class AndroidSpeechService(context: Context) : SpeechService, NativeSpeechDelega
                 }
                 sr.startListening(intent)
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to start SpeechRecognizer", e)
+                safeLogE("Failed to start SpeechRecognizer", e)
+                onFinalCallback = null
                 _state.update {
                     it.copy(
                         isListening = false,
@@ -287,33 +340,62 @@ class AndroidSpeechService(context: Context) : SpeechService, NativeSpeechDelega
     }
 
     override fun stopListening() {
-        mainHandler.post {
+        scope.launch {
+            val activeCb = onFinalCallback ?: return@launch
+            val token = sessionToken
             try {
                 recognizer?.stopListening()
-                _state.update { it.copy(isListening = false, rmsNormalized = 0f) }
-                val combined = mergeTranscript(preservedPrefix, latestPartial)
-                if (combined.isNotBlank()) {
-                    latestPartial = ""
-                    preservedPrefix = ""
-                    val cb = onFinalCallback
-                    onFinalCallback = null
-                    cb?.invoke(combined)
-                }
             } catch (e: Exception) {
-                Log.e(TAG, "Error stopping SpeechRecognizer", e)
+                safeLogE("Error stopping SpeechRecognizer", e)
+            }
+            _state.update { it.copy(isListening = false, rmsNormalized = 0f) }
+
+            // Wait for SpeechRecognizer.onResults() / onError() before delivering final text
+            // instead of prematurely completing with stale partial results.
+            stopFallbackJob?.cancel()
+            stopFallbackJob = scope.launch {
+                delay(stopFallbackTimeoutMs)
+                if (token != sessionToken || onFinalCallback == null) return@launch
+                val combined = mergeTranscript(preservedPrefix, latestPartial)
+                onFinalCallback = null
+                latestPartial = ""
+                preservedPrefix = ""
+                if (combined.isNotBlank()) {
+                    _state.update {
+                        it.copy(
+                            isListening = false,
+                            partialText = combined,
+                            finalText = combined,
+                            rmsNormalized = 0f,
+                            errorMessage = null
+                        )
+                    }
+                    activeCb.invoke(combined)
+                } else {
+                    _state.update {
+                        it.copy(
+                            isListening = false,
+                            rmsNormalized = 0f,
+                            errorMessage = "I didn't catch that. Please tap the mic and try again."
+                        )
+                    }
+                }
             }
         }
     }
 
     override fun cancel() {
-        mainHandler.post {
+        scope.launch {
+            stopFallbackJob?.cancel()
+            stopFallbackJob = null
+            sessionToken += 1L
             onFinalCallback = null
             latestPartial = ""
             preservedPrefix = ""
             try {
                 recognizer?.cancel()
             } catch (e: Exception) {
-                Log.e(TAG, "Error cancelling SpeechRecognizer", e)
+                safeLogE("Error cancelling SpeechRecognizer", e)
             }
             _state.update {
                 it.copy(
@@ -333,27 +415,32 @@ class AndroidSpeechService(context: Context) : SpeechService, NativeSpeechDelega
     }
 
     override fun release() {
-        mainHandler.post {
-            onFinalCallback = null
-            try {
-                recognizer?.destroy()
-            } catch (e: Exception) {
-                Log.e(TAG, "Error destroying SpeechRecognizer", e)
-            }
-            recognizer = null
+        stopFallbackJob?.cancel()
+        stopFallbackJob = null
+        sessionToken += 1L
+        onFinalCallback = null
+        try {
+            recognizer?.destroy()
+        } catch (e: Exception) {
+            safeLogE("Error destroying SpeechRecognizer", e)
         }
+        recognizer = null
+        scope.cancel()
     }
 
-    private fun createListener() = object : RecognitionListener {
+    private fun createListener(listenerToken: Long) = object : RecognitionListener {
         override fun onReadyForSpeech(params: Bundle?) {
+            if (listenerToken != sessionToken) return
             _state.update { it.copy(isListening = true, errorMessage = null) }
         }
 
         override fun onBeginningOfSpeech() {
+            if (listenerToken != sessionToken) return
             _state.update { it.copy(isListening = true) }
         }
 
         override fun onRmsChanged(rmsdB: Float) {
+            if (listenerToken != sessionToken) return
             val baseline = firstRmsValue
             val sawVariation = if (baseline == null) {
                 firstRmsValue = rmsdB
@@ -373,27 +460,28 @@ class AndroidSpeechService(context: Context) : SpeechService, NativeSpeechDelega
         override fun onBufferReceived(buffer: ByteArray?) = Unit
 
         override fun onEndOfSpeech() {
+            if (listenerToken != sessionToken) return
             _state.update { it.copy(isListening = false, rmsNormalized = 0f) }
         }
 
         override fun onError(error: Int) {
+            if (listenerToken != sessionToken) return
+            stopFallbackJob?.cancel()
+            stopFallbackJob = null
             val message = mapSpeechError(error)
-            Log.w(TAG, "SpeechRecognizer error code=$error: $message")
+            safeLogW("SpeechRecognizer error code=$error: $message")
             val combined = mergeTranscript(preservedPrefix, latestPartial)
+            val cb = onFinalCallback
+            onFinalCallback = null
+            latestPartial = ""
+            preservedPrefix = ""
             if (combined.isNotBlank() &&
                 (error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT || error == SpeechRecognizer.ERROR_NO_MATCH)
             ) {
-                val cb = onFinalCallback
-                onFinalCallback = null
-                latestPartial = ""
-                preservedPrefix = ""
                 _state.update { it.copy(isListening = false, finalText = combined, errorMessage = null) }
                 cb?.invoke(combined)
                 return
             }
-            onFinalCallback = null
-            latestPartial = ""
-            preservedPrefix = ""
             _state.update {
                 it.copy(
                     isListening = false,
@@ -404,6 +492,9 @@ class AndroidSpeechService(context: Context) : SpeechService, NativeSpeechDelega
         }
 
         override fun onResults(results: Bundle?) {
+            if (listenerToken != sessionToken) return
+            stopFallbackJob?.cancel()
+            stopFallbackJob = null
             val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
             val recognized = matches?.firstOrNull()?.trim().orEmpty()
             val segment = recognized.ifBlank { latestPartial.trim() }
@@ -436,6 +527,9 @@ class AndroidSpeechService(context: Context) : SpeechService, NativeSpeechDelega
         }
 
         override fun onPartialResults(partialResults: Bundle?) {
+            if (listenerToken != sessionToken) return
+            // Ignore late partial updates once final callback has already been cleared.
+            if (onFinalCallback == null) return
             val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
             val partial = matches?.firstOrNull()?.trim().orEmpty()
             if (partial.isNotBlank()) {
@@ -476,8 +570,23 @@ class AndroidSpeechService(context: Context) : SpeechService, NativeSpeechDelega
         else -> "Could not recognize speech (code $errorCode). Please try again."
     }
 
+    private fun safeLogW(msg: String, t: Throwable? = null) {
+        try {
+            if (t != null) Log.w(TAG, msg, t) else Log.w(TAG, msg)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun safeLogE(msg: String, t: Throwable? = null) {
+        try {
+            if (t != null) Log.e(TAG, msg, t) else Log.e(TAG, msg)
+        } catch (_: Throwable) {
+        }
+    }
+
     companion object {
         private const val TAG = "AndroidSpeechService"
+        internal const val DEFAULT_STOP_FALLBACK_TIMEOUT_MS = 1_500L
     }
 }
 
@@ -818,7 +927,7 @@ class HybridSpeechService internal constructor(
         when (msgType) {
             "partial_transcript" -> {
                 val display = synchronized(stateLock) {
-                    if (activeSessionId != sessionId) return
+                    if (activeSessionId != sessionId || isStoppingCommit) return
                     latestPartialSegment = transcript
                     buildCombinedTranscriptLocked()
                 }
@@ -829,8 +938,8 @@ class HybridSpeechService internal constructor(
                     if (activeSessionId != sessionId) return
                     if (transcript.isNotEmpty()) {
                         committedSegments.add(transcript)
+                        latestPartialSegment = ""
                     }
-                    latestPartialSegment = ""
                     buildCombinedTranscriptLocked() to if (isStoppingCommit) stopCommitDeferred else null
                 }
                 _state.update { it.copy(partialText = display) }
@@ -943,7 +1052,11 @@ class HybridSpeechService internal constructor(
             activeAudioCapture = null
         }
 
-        // Stop capturing audio immediately, keep WebSocket open long enough for final commit
+        // Cancel any pending token fetch if stopped before socket opened, and release mic immediately
+        if (ws == null) {
+            sessionJob?.cancel()
+            sessionJob = null
+        }
         captureJob?.cancel()
         captureJob = null
         capture?.stopAndRelease()

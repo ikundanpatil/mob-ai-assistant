@@ -432,6 +432,8 @@ fun MobApp(viewModel: MobViewModel) {
                         onCancelVoiceCloneRecording = viewModel::cancelVoiceSampleRecording,
                         onVoiceCloneFileSelected = viewModel::onAudioFileSelected,
                         onVoiceCloneMicPermissionDenied = viewModel::onVoiceCloneMicPermissionDenied,
+                        onPlayVoiceCloneSample = viewModel::playStagedVoiceSample,
+                        onStopVoiceCloneSamplePlayback = viewModel::stopStagedVoiceSamplePlayback,
                         onDiscardVoiceCloneSample = viewModel::discardStagedSample,
                         onClearVoiceCloneError = viewModel::clearVoiceCloningError,
                         onSubmitVoiceClone = viewModel::submitVoiceClone,

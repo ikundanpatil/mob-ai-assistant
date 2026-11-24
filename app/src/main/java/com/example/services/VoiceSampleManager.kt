@@ -8,14 +8,18 @@ import android.os.Build
 import android.provider.OpenableColumns
 import android.util.Log
 import android.webkit.MimeTypeMap
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -38,6 +42,106 @@ data class VoiceSampleRecordingState(
     val isRecording: Boolean = false,
     val elapsedMs: Long = 0L
 )
+
+data class SamplePlaybackState(
+    val isPlaying: Boolean = false,
+    val errorMessage: String? = null
+)
+
+enum class RecordingLimitReason {
+    MAX_DURATION,
+    MAX_FILE_SIZE
+}
+
+sealed interface VoiceSampleEvent {
+    data class RecordingAutoCompleted(
+        val sample: StagedVoiceSample,
+        val reason: RecordingLimitReason
+    ) : VoiceSampleEvent
+
+    data class RecordingFailed(val message: String) : VoiceSampleEvent
+}
+
+internal interface SampleRecorder {
+    fun configureAndStart(
+        outputFile: File,
+        maxDurationMs: Int,
+        maxFileSizeBytes: Long,
+        onMaxDurationReached: () -> Unit,
+        onMaxFileSizeReached: () -> Unit,
+        onError: (what: Int, extra: Int) -> Unit
+    )
+    fun stop()
+    fun resetAndRelease()
+}
+
+internal fun interface SampleRecorderFactory {
+    fun create(): SampleRecorder
+}
+
+private class AndroidSampleRecorderFactory(
+    private val appContext: Context
+) : SampleRecorderFactory {
+    override fun create(): SampleRecorder = AndroidSampleRecorder(appContext)
+}
+
+private class AndroidSampleRecorder(
+    private val appContext: Context
+) : SampleRecorder {
+    @Suppress("DEPRECATION")
+    private val mediaRecorder: MediaRecorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        MediaRecorder(appContext)
+    } else {
+        MediaRecorder()
+    }
+
+    override fun configureAndStart(
+        outputFile: File,
+        maxDurationMs: Int,
+        maxFileSizeBytes: Long,
+        onMaxDurationReached: () -> Unit,
+        onMaxFileSizeReached: () -> Unit,
+        onError: (what: Int, extra: Int) -> Unit
+    ) {
+        mediaRecorder.apply {
+            setAudioSource(MediaRecorder.AudioSource.MIC)
+            setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            setAudioEncodingBitRate(128_000)
+            setAudioSamplingRate(44_100)
+            setAudioChannels(1)
+            setMaxDuration(maxDurationMs)
+            setMaxFileSize(maxFileSizeBytes)
+            setOnInfoListener { _, what, _ ->
+                when (what) {
+                    MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED -> onMaxDurationReached()
+                    MediaRecorder.MEDIA_RECORDER_INFO_MAX_FILESIZE_REACHED -> onMaxFileSizeReached()
+                }
+            }
+            setOnErrorListener { _, what, extra ->
+                onError(what, extra)
+            }
+            setOutputFile(outputFile.absolutePath)
+            prepare()
+            start()
+        }
+    }
+
+    override fun stop() {
+        mediaRecorder.stop()
+    }
+
+    override fun resetAndRelease() {
+        try {
+            mediaRecorder.reset()
+        } catch (_: Exception) {
+        }
+        try {
+            mediaRecorder.release()
+        } catch (_: Exception) {
+        }
+    }
+}
 
 object VoiceSampleValidator {
     const val MIN_CLONE_SAMPLE_BYTES: Long = 1024L
@@ -128,10 +232,18 @@ object VoiceSampleValidator {
 
 interface VoiceSampleSource {
     val recordingState: StateFlow<VoiceSampleRecordingState>
+    val samplePlaybackState: StateFlow<SamplePlaybackState>
+        get() = MutableStateFlow(SamplePlaybackState()).asStateFlow()
+    val events: SharedFlow<VoiceSampleEvent>
+        get() = MutableSharedFlow<VoiceSampleEvent>().asSharedFlow()
+
     suspend fun startRecording(): Result<Unit>
     suspend fun stopRecording(): Result<StagedVoiceSample>
     suspend fun cancelRecording()
     suspend fun stagePickedAudio(uri: Uri): Result<StagedVoiceSample>
+    fun startSamplePlayback(file: File) {}
+    fun stopSamplePlayback() {}
+    fun clearSamplePlaybackError() {}
     fun deleteSampleFile(file: File?)
     fun clearAllTempSamples()
     fun release()
@@ -140,6 +252,12 @@ interface VoiceSampleSource {
 object NoOpVoiceSampleSource : VoiceSampleSource {
     private val _state = MutableStateFlow(VoiceSampleRecordingState())
     override val recordingState: StateFlow<VoiceSampleRecordingState> = _state.asStateFlow()
+
+    private val _playbackState = MutableStateFlow(SamplePlaybackState())
+    override val samplePlaybackState: StateFlow<SamplePlaybackState> = _playbackState.asStateFlow()
+
+    private val _events = MutableSharedFlow<VoiceSampleEvent>()
+    override val events: SharedFlow<VoiceSampleEvent> = _events.asSharedFlow()
 
     override suspend fun startRecording(): Result<Unit> =
         Result.failure(IllegalStateException("Voice sample recorder unavailable in this configuration."))
@@ -164,62 +282,115 @@ object NoOpVoiceSampleSource : VoiceSampleSource {
 /**
  * Manages temporary local audio samples for ElevenLabs voice cloning:
  * - Zero-permission SAF OpenDocument audio staging with strict MIME/size bounds
- * - In-app MediaRecorder sample capture into cacheDir/voice_samples
+ * - In-app MediaRecorder sample capture into cacheDir/voice_samples with safe 60s/10MB auto-stop callbacks
+ * - Local staged sample playback/stop verification prior to upload
  * - Deterministic cleanup of all temporary files after upload, cancellation, or VM disposal
  */
-class AndroidVoiceSampleManager(
-    context: Context
+class AndroidVoiceSampleManager internal constructor(
+    context: Context,
+    private val recorderFactory: SampleRecorderFactory,
+    private val audioPlayerFactory: AudioFilePlayerFactory,
+    private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val nowMsProvider: () -> Long = { System.currentTimeMillis() }
 ) : VoiceSampleSource {
 
+    constructor(context: Context) : this(
+        context = context.applicationContext,
+        recorderFactory = AndroidSampleRecorderFactory(context.applicationContext),
+        audioPlayerFactory = AndroidAudioFilePlayerFactory()
+    )
+
     private val appContext = context.applicationContext
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope = CoroutineScope(SupervisorJob() + mainDispatcher)
+    private val recorderLock = Any()
 
     private val _recordingState = MutableStateFlow(VoiceSampleRecordingState())
     override val recordingState: StateFlow<VoiceSampleRecordingState> = _recordingState.asStateFlow()
 
+    private val _samplePlaybackState = MutableStateFlow(SamplePlaybackState())
+    override val samplePlaybackState: StateFlow<SamplePlaybackState> = _samplePlaybackState.asStateFlow()
+
+    private val _events = MutableSharedFlow<VoiceSampleEvent>(extraBufferCapacity = 16)
+    override val events: SharedFlow<VoiceSampleEvent> = _events.asSharedFlow()
+
     private val tempDir: File
         get() = File(appContext.cacheDir, VoiceSampleValidator.TEMP_DIR_NAME).apply { mkdirs() }
 
-    private var recorder: MediaRecorder? = null
+    private var activeSessionId: Long = 0L
+    private var activeRecorder: SampleRecorder? = null
     private var activeRecordingFile: File? = null
     private var recordingStartedAtMs: Long = 0L
     private var timerJob: Job? = null
+    private var lastAutoCompletedSessionId: Long = -1L
+    private var lastAutoCompletedSample: StagedVoiceSample? = null
 
-    init {
-        clearAllTempSamples()
-    }
+    private val playbackLock = Any()
+    private var playbackSessionId: Long = 0L
+    private var activeSamplePlayer: AudioFilePlayer? = null
 
     override suspend fun startRecording(): Result<Unit> {
+        stopSamplePlayback()
         cancelRecording()
-        return withContext(Dispatchers.IO) {
+        return withContext(ioDispatcher) {
+            val outFile = File(
+                tempDir,
+                "${VoiceSampleValidator.TEMP_FILE_PREFIX}${UUID.randomUUID()}.m4a"
+            )
+            var createdRecorder: SampleRecorder? = null
             try {
-                val outFile = File(
-                    tempDir,
-                    "${VoiceSampleValidator.TEMP_FILE_PREFIX}${UUID.randomUUID()}.m4a"
-                )
-                val mr = createMediaRecorder().apply {
-                    setAudioSource(MediaRecorder.AudioSource.MIC)
-                    setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-                    setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                    setAudioEncodingBitRate(128_000)
-                    setAudioSamplingRate(44_100)
-                    setAudioChannels(1)
-                    setMaxDuration(VoiceSampleValidator.MAX_RECORDING_DURATION_MS)
-                    setMaxFileSize(VoiceSampleValidator.MAX_CLONE_SAMPLE_BYTES)
-                    setOutputFile(outFile.absolutePath)
-                    prepare()
-                    start()
+                val mr = recorderFactory.create()
+                createdRecorder = mr
+                val sessionId = synchronized(recorderLock) {
+                    activeSessionId += 1L
+                    lastAutoCompletedSessionId = -1L
+                    lastAutoCompletedSample = null
+                    activeRecorder = mr
+                    activeRecordingFile = outFile
+                    recordingStartedAtMs = nowMsProvider()
+                    activeSessionId
                 }
-                recorder = mr
-                activeRecordingFile = outFile
-                recordingStartedAtMs = System.currentTimeMillis()
+
+                mr.configureAndStart(
+                    outputFile = outFile,
+                    maxDurationMs = VoiceSampleValidator.MAX_RECORDING_DURATION_MS,
+                    maxFileSizeBytes = VoiceSampleValidator.MAX_CLONE_SAMPLE_BYTES,
+                    onMaxDurationReached = {
+                        handleMaxLimitReached(sessionId, RecordingLimitReason.MAX_DURATION)
+                    },
+                    onMaxFileSizeReached = {
+                        handleMaxLimitReached(sessionId, RecordingLimitReason.MAX_FILE_SIZE)
+                    },
+                    onError = { what, _ ->
+                        handleRecorderError(sessionId, what)
+                    }
+                )
+
+                val stillActive = synchronized(recorderLock) {
+                    activeSessionId == sessionId && activeRecorder === mr
+                }
+                if (!stillActive) {
+                    runCatching { mr.stop() }
+                    mr.resetAndRelease()
+                    deleteSampleFile(outFile)
+                    return@withContext Result.failure(IllegalStateException("Recording was cancelled."))
+                }
+
                 _recordingState.value = VoiceSampleRecordingState(isRecording = true, elapsedMs = 0L)
-                startElapsedTimer()
+                startElapsedTimer(sessionId)
                 Result.success(Unit)
             } catch (e: Exception) {
-                safeReleaseRecorder()
-                deleteSampleFile(activeRecordingFile)
-                activeRecordingFile = null
+                synchronized(recorderLock) {
+                    if (activeRecorder === createdRecorder) {
+                        activeRecorder = null
+                    }
+                    if (activeRecordingFile == outFile) {
+                        activeRecordingFile = null
+                    }
+                    lastAutoCompletedSample = null
+                }
+                createdRecorder?.resetAndRelease()
+                deleteSampleFile(outFile)
                 _recordingState.value = VoiceSampleRecordingState()
                 safeLogW("Failed to start voice sample recording", e)
                 Result.failure(
@@ -231,16 +402,43 @@ class AndroidVoiceSampleManager(
         }
     }
 
-    override suspend fun stopRecording(): Result<StagedVoiceSample> = withContext(Dispatchers.IO) {
+    override suspend fun stopRecording(): Result<StagedVoiceSample> = withContext(ioDispatcher) {
         timerJob?.cancel()
         timerJob = null
-        val mr = recorder
-        val file = activeRecordingFile
-        recorder = null
-        activeRecordingFile = null
-        val elapsedMs = (System.currentTimeMillis() - recordingStartedAtMs).coerceAtLeast(0L)
+
+        val claimed = synchronized(recorderLock) {
+            val mr = activeRecorder
+            val file = activeRecordingFile
+            if (mr == null || file == null) {
+                val autoSample = if (lastAutoCompletedSessionId == activeSessionId) {
+                    lastAutoCompletedSample
+                } else {
+                    null
+                }
+                lastAutoCompletedSample = null
+                lastAutoCompletedSessionId = -1L
+                return@synchronized ClaimedStop(null, null, 0L, autoSample)
+            }
+            activeSessionId += 1L
+            activeRecorder = null
+            activeRecordingFile = null
+            lastAutoCompletedSample = null
+            lastAutoCompletedSessionId = -1L
+            val elapsedMs = (nowMsProvider() - recordingStartedAtMs).coerceIn(
+                0L,
+                VoiceSampleValidator.MAX_RECORDING_DURATION_MS.toLong()
+            )
+            ClaimedStop(mr, file, elapsedMs, null)
+        }
+
         _recordingState.value = VoiceSampleRecordingState()
 
+        if (claimed.alreadyCompleted != null) {
+            return@withContext Result.success(claimed.alreadyCompleted)
+        }
+
+        val mr = claimed.recorder
+        val file = claimed.file
         if (mr == null || file == null) {
             return@withContext Result.failure(IllegalStateException("No active voice recording to stop."))
         }
@@ -248,14 +446,14 @@ class AndroidVoiceSampleManager(
         try {
             mr.stop()
         } catch (e: Exception) {
-            safeReleaseRecorderInstance(mr)
+            mr.resetAndRelease()
             deleteSampleFile(file)
             safeLogW("Failed to stop voice sample recording cleanly", e)
             return@withContext Result.failure(
                 IllegalStateException("Recording was too short or interrupted. Please speak for at least 3 seconds.")
             )
         }
-        safeReleaseRecorderInstance(mr)
+        mr.resetAndRelease()
 
         val size = file.length()
         val sizeError = VoiceSampleValidator.validateSize(size)
@@ -270,24 +468,41 @@ class AndroidVoiceSampleManager(
                 displayName = "Recorded Voice Sample.m4a",
                 mimeType = "audio/mp4",
                 sizeBytes = size,
-                durationMs = elapsedMs,
+                durationMs = claimed.elapsedMs,
                 isRecorded = true
             )
         )
     }
 
     override suspend fun cancelRecording() {
-        withContext(Dispatchers.IO) {
+        withContext(ioDispatcher) {
             timerJob?.cancel()
             timerJob = null
-            safeReleaseRecorder()
-            deleteSampleFile(activeRecordingFile)
-            activeRecordingFile = null
+            val mr: SampleRecorder?
+            val file: File?
+            val staleAutoFile: File?
+            synchronized(recorderLock) {
+                activeSessionId += 1L
+                mr = activeRecorder
+                file = activeRecordingFile
+                activeRecorder = null
+                activeRecordingFile = null
+                staleAutoFile = lastAutoCompletedSample?.file
+                lastAutoCompletedSample = null
+                lastAutoCompletedSessionId = -1L
+            }
             _recordingState.value = VoiceSampleRecordingState()
+            if (mr != null) {
+                runCatching { mr.stop() }
+                mr.resetAndRelease()
+            }
+            deleteSampleFile(file)
+            deleteSampleFile(staleAutoFile)
         }
     }
 
-    override suspend fun stagePickedAudio(uri: Uri): Result<StagedVoiceSample> = withContext(Dispatchers.IO) {
+    override suspend fun stagePickedAudio(uri: Uri): Result<StagedVoiceSample> = withContext(ioDispatcher) {
+        stopSamplePlayback()
         cancelRecording()
         val resolver = appContext.contentResolver
         val (displayName, reportedSize) = queryUriMetadata(resolver, uri)
@@ -357,6 +572,99 @@ class AndroidVoiceSampleManager(
         }
     }
 
+    override fun startSamplePlayback(file: File) {
+        if (!file.exists() || file.length() <= 0L) {
+            _samplePlaybackState.value = SamplePlaybackState(
+                isPlaying = false,
+                errorMessage = "Audio sample file is missing or empty."
+            )
+            return
+        }
+
+        val previousPlayer: AudioFilePlayer?
+        val currentSession: Long
+        val player = audioPlayerFactory.create()
+        synchronized(playbackLock) {
+            playbackSessionId += 1L
+            currentSession = playbackSessionId
+            previousPlayer = activeSamplePlayer
+            activeSamplePlayer = player
+        }
+        previousPlayer?.stopAndRelease()
+        _samplePlaybackState.value = SamplePlaybackState(isPlaying = false, errorMessage = null)
+
+        try {
+            player.startPlayback(
+                file = file,
+                onPrepared = {
+                    val active = synchronized(playbackLock) {
+                        playbackSessionId == currentSession && activeSamplePlayer === player
+                    }
+                    if (!active) {
+                        player.stopAndRelease()
+                        return@startPlayback
+                    }
+                    _samplePlaybackState.value = SamplePlaybackState(isPlaying = true, errorMessage = null)
+                },
+                onCompletion = {
+                    synchronized(playbackLock) {
+                        if (activeSamplePlayer === player) {
+                            activeSamplePlayer = null
+                        }
+                    }
+                    player.stopAndRelease()
+                    if (playbackSessionId == currentSession) {
+                        _samplePlaybackState.value = SamplePlaybackState(isPlaying = false, errorMessage = null)
+                    }
+                },
+                onError = { what, extra ->
+                    safeLogW("Voice sample playback error what=$what extra=$extra")
+                    synchronized(playbackLock) {
+                        if (activeSamplePlayer === player) {
+                            activeSamplePlayer = null
+                        }
+                    }
+                    player.stopAndRelease()
+                    if (playbackSessionId == currentSession) {
+                        _samplePlaybackState.value = SamplePlaybackState(
+                            isPlaying = false,
+                            errorMessage = "Unable to play this audio sample on your device."
+                        )
+                    }
+                }
+            )
+        } catch (e: Exception) {
+            safeLogW("Failed to start voice sample playback", e)
+            synchronized(playbackLock) {
+                if (activeSamplePlayer === player) {
+                    activeSamplePlayer = null
+                }
+            }
+            player.stopAndRelease()
+            if (playbackSessionId == currentSession) {
+                _samplePlaybackState.value = SamplePlaybackState(
+                    isPlaying = false,
+                    errorMessage = "Unable to play this audio sample on your device."
+                )
+            }
+        }
+    }
+
+    override fun stopSamplePlayback() {
+        val playerToStop: AudioFilePlayer?
+        synchronized(playbackLock) {
+            playbackSessionId += 1L
+            playerToStop = activeSamplePlayer
+            activeSamplePlayer = null
+        }
+        playerToStop?.stopAndRelease()
+        _samplePlaybackState.value = SamplePlaybackState(isPlaying = false, errorMessage = null)
+    }
+
+    override fun clearSamplePlaybackError() {
+        _samplePlaybackState.value = _samplePlaybackState.value.copy(errorMessage = null)
+    }
+
     override fun deleteSampleFile(file: File?) {
         if (file == null) return
         runCatching {
@@ -367,11 +675,25 @@ class AndroidVoiceSampleManager(
     }
 
     override fun clearAllTempSamples() {
+        clearTempSamples(forceDeleteAll = false)
+    }
+
+    private fun clearTempSamples(forceDeleteAll: Boolean) {
+        val protectedPaths = if (forceDeleteAll) {
+            emptySet()
+        } else {
+            synchronized(recorderLock) {
+                setOfNotNull(
+                    activeRecordingFile?.absolutePath,
+                    lastAutoCompletedSample?.file?.absolutePath
+                )
+            }
+        }
         runCatching {
             val dir = File(appContext.cacheDir, VoiceSampleValidator.TEMP_DIR_NAME)
             if (!dir.exists()) return
             dir.listFiles()?.forEach { child ->
-                if (child.isFile) {
+                if (child.isFile && child.absolutePath !in protectedPaths) {
                     runCatching { child.delete() }
                 }
             }
@@ -379,31 +701,146 @@ class AndroidVoiceSampleManager(
     }
 
     override fun release() {
+        stopSamplePlayback()
         timerJob?.cancel()
         timerJob = null
-        safeReleaseRecorder()
-        deleteSampleFile(activeRecordingFile)
-        activeRecordingFile = null
-        clearAllTempSamples()
+        val mr: SampleRecorder?
+        val file: File?
+        val staleAutoFile: File?
+        synchronized(recorderLock) {
+            activeSessionId += 1L
+            mr = activeRecorder
+            file = activeRecordingFile
+            activeRecorder = null
+            activeRecordingFile = null
+            staleAutoFile = lastAutoCompletedSample?.file
+            lastAutoCompletedSample = null
+            lastAutoCompletedSessionId = -1L
+        }
+        if (mr != null) {
+            runCatching { mr.stop() }
+            mr.resetAndRelease()
+        }
+        deleteSampleFile(file)
+        deleteSampleFile(staleAutoFile)
+        clearTempSamples(forceDeleteAll = true)
         _recordingState.value = VoiceSampleRecordingState()
         scope.cancel()
     }
 
-    @Suppress("DEPRECATION")
-    private fun createMediaRecorder(): MediaRecorder {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            MediaRecorder(appContext)
-        } else {
-            MediaRecorder()
+    private fun handleMaxLimitReached(sessionId: Long, reason: RecordingLimitReason) {
+        val claimedRecorder: SampleRecorder?
+        val claimedFile: File?
+        val startedAt: Long
+        synchronized(recorderLock) {
+            if (activeSessionId != sessionId || activeRecorder == null || activeRecordingFile == null) {
+                return
+            }
+            claimedRecorder = activeRecorder
+            claimedFile = activeRecordingFile
+            startedAt = recordingStartedAtMs
+            activeRecorder = null
+            activeRecordingFile = null
+        }
+
+        timerJob?.cancel()
+        timerJob = null
+        _recordingState.value = VoiceSampleRecordingState(isRecording = false, elapsedMs = 0L)
+
+        scope.launch(ioDispatcher) {
+            // Per Android MediaRecorder contract, native recording has already stopped when OnInfo fires;
+            // resetAndRelease() flushes/closes the file cleanly without throwing stop() IllegalStateException.
+            claimedRecorder?.resetAndRelease()
+
+            val file = claimedFile ?: return@launch
+            val size = file.length()
+            val sizeError = VoiceSampleValidator.validateSize(size)
+            if (sizeError != null) {
+                deleteSampleFile(file)
+                _events.tryEmit(VoiceSampleEvent.RecordingFailed(sizeError))
+                return@launch
+            }
+
+            val elapsedMs = if (reason == RecordingLimitReason.MAX_DURATION) {
+                VoiceSampleValidator.MAX_RECORDING_DURATION_MS.toLong()
+            } else {
+                (nowMsProvider() - startedAt).coerceIn(
+                    1L,
+                    VoiceSampleValidator.MAX_RECORDING_DURATION_MS.toLong()
+                )
+            }
+            val sample = StagedVoiceSample(
+                file = file,
+                displayName = "Recorded Voice Sample.m4a",
+                mimeType = "audio/mp4",
+                sizeBytes = size,
+                durationMs = elapsedMs,
+                isRecorded = true
+            )
+
+            val shouldEmit = synchronized(recorderLock) {
+                if (activeSessionId == sessionId) {
+                    lastAutoCompletedSessionId = sessionId
+                    lastAutoCompletedSample = sample
+                    true
+                } else {
+                    false
+                }
+            }
+            if (shouldEmit) {
+                _events.tryEmit(VoiceSampleEvent.RecordingAutoCompleted(sample, reason))
+            } else {
+                deleteSampleFile(file)
+            }
         }
     }
 
-    private fun startElapsedTimer() {
+    private fun handleRecorderError(sessionId: Long, what: Int) {
+        val claimedRecorder: SampleRecorder?
+        val claimedFile: File?
+        synchronized(recorderLock) {
+            if (activeSessionId != sessionId || activeRecorder == null) {
+                return
+            }
+            activeSessionId += 1L
+            claimedRecorder = activeRecorder
+            claimedFile = activeRecordingFile
+            activeRecorder = null
+            activeRecordingFile = null
+            lastAutoCompletedSample = null
+            lastAutoCompletedSessionId = -1L
+        }
+
+        timerJob?.cancel()
+        timerJob = null
+        _recordingState.value = VoiceSampleRecordingState()
+
+        scope.launch(ioDispatcher) {
+            claimedRecorder?.resetAndRelease()
+            deleteSampleFile(claimedFile)
+            _events.tryEmit(
+                VoiceSampleEvent.RecordingFailed(
+                    "Microphone recording was interrupted (error $what). Please try again."
+                )
+            )
+        }
+    }
+
+    private fun startElapsedTimer(sessionId: Long) {
         timerJob?.cancel()
         timerJob = scope.launch {
-            while (isActive && _recordingState.value.isRecording) {
+            while (isActive) {
+                val keepRunning = synchronized(recorderLock) {
+                    activeSessionId == sessionId && activeRecorder != null
+                }
+                if (!keepRunning || !_recordingState.value.isRecording) break
                 delay(250L)
-                val elapsed = (System.currentTimeMillis() - recordingStartedAtMs).coerceAtLeast(0L)
+                val stillSame = synchronized(recorderLock) {
+                    activeSessionId == sessionId && activeRecorder != null
+                }
+                if (!stillSame) break
+                val elapsed = (nowMsProvider() - recordingStartedAtMs)
+                    .coerceIn(0L, VoiceSampleValidator.MAX_RECORDING_DURATION_MS.toLong())
                 _recordingState.value = VoiceSampleRecordingState(isRecording = true, elapsedMs = elapsed)
                 if (elapsed >= VoiceSampleValidator.MAX_RECORDING_DURATION_MS) {
                     break
@@ -458,31 +895,19 @@ class AndroidVoiceSampleManager(
         return displayName to sizeBytes
     }
 
-    private fun safeReleaseRecorder() {
-        val current = recorder
-        recorder = null
-        if (current != null) {
-            safeReleaseRecorderInstance(current)
-        }
-    }
-
-    private fun safeReleaseRecorderInstance(mr: MediaRecorder) {
-        try {
-            mr.reset()
-        } catch (_: Exception) {
-        }
-        try {
-            mr.release()
-        } catch (_: Exception) {
-        }
-    }
-
     private fun safeLogW(msg: String, t: Throwable? = null) {
         try {
             if (t != null) Log.w(TAG, msg, t) else Log.w(TAG, msg)
         } catch (_: Throwable) {
         }
     }
+
+    private data class ClaimedStop(
+        val recorder: SampleRecorder?,
+        val file: File?,
+        val elapsedMs: Long,
+        val alreadyCompleted: StagedVoiceSample?
+    )
 
     companion object {
         private const val TAG = "AndroidVoiceSampleMgr"

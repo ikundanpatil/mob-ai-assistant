@@ -279,15 +279,22 @@ class BackupCrypto(
             mac.update(salt)
             mac.update(intBytes)
             var u = mac.doFinal()
+            var nextU = ByteArray(hLen)
             val t = u.copyOf()
 
             for (iter in 2..iterations) {
                 mac.reset()
-                u = mac.doFinal(u)
+                mac.update(u)
+                mac.doFinal(nextU, 0)
+                val swap = u
+                u = nextU
+                nextU = swap
                 for (j in t.indices) {
                     t[j] = (t[j].toInt() xor u[j].toInt()).toByte()
                 }
             }
+            Arrays.fill(u, 0)
+            Arrays.fill(nextU, 0)
             System.arraycopy(t, 0, derived, (blockIdx - 1) * hLen, hLen)
         }
         Arrays.fill(passBytes, 0)

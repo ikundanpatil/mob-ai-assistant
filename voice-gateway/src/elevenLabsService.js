@@ -261,6 +261,12 @@ export function createVoiceProviderService(options) {
     }
     const payload = await res.json();
     const rawVoices = Array.isArray(payload?.voices) ? payload.voices : [];
+    const candidateIds = rawVoices
+      .map((item) => (typeof item?.voice_id === "string" ? item.voice_id.trim() : ""))
+      .filter(Boolean);
+    const ownerMap = typeof ownershipStore.getOwnerMap === "function"
+      ? await ownershipStore.getOwnerMap(candidateIds)
+      : null;
     const userOwnedIds = await ownershipStore.listOwnedVoiceIds(uid);
 
     const visibleVoices = [];
@@ -270,7 +276,9 @@ export function createVoiceProviderService(options) {
       if (!voiceId || !name) continue;
 
       const rawCategory = String(item?.category || "").trim().toLowerCase();
-      const recordedOwner = await ownershipStore.getOwnerUid(voiceId);
+      const recordedOwner = ownerMap
+        ? (ownerMap.get(voiceId) ?? null)
+        : await ownershipStore.getOwnerUid(voiceId);
       const isCustom =
         recordedOwner !== null ||
         rawCategory === "cloned" ||

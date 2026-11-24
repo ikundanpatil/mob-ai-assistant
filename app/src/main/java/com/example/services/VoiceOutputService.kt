@@ -20,6 +20,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
+import java.net.URI
+import java.net.URLEncoder
 import java.util.Locale
 import java.util.UUID
 
@@ -188,7 +190,7 @@ internal fun interface AudioFilePlayerFactory {
     fun create(): AudioFilePlayer
 }
 
-private class AndroidAudioFilePlayerFactory : AudioFilePlayerFactory {
+internal class AndroidAudioFilePlayerFactory : AudioFilePlayerFactory {
     override fun create(): AudioFilePlayer = AndroidAudioFilePlayer()
 }
 
@@ -934,17 +936,26 @@ class HybridVoiceOutputService internal constructor(
         val cleanVoiceId = voice.voiceId.trim()
         if (cleanVoiceId.isEmpty()) return
         val normalizedUserId = userId.trim()
-        if (voice.isCustom &&
-            voice.ownerUid.isNotBlank() &&
-            normalizedUserId.isNotEmpty() &&
-            voice.ownerUid.trim() != normalizedUserId
-        ) {
+        if (normalizedUserId.isEmpty()) {
             _outputState.update {
                 it.copy(
                     isSpeaking = false,
                     speakingMessageId = null,
                     previewingVoiceId = null,
-                    previewErrorMessage = "This custom voice belongs to another account.",
+                    previewErrorMessage = "Sign in with Google to preview voices.",
+                    previewAuthError = true
+                )
+            }
+            return
+        }
+        val voiceOwnerUid = voice.ownerUid.trim()
+        if (voice.isCustom && (voiceOwnerUid.isEmpty() || voiceOwnerUid != normalizedUserId)) {
+            _outputState.update {
+                it.copy(
+                    isSpeaking = false,
+                    speakingMessageId = null,
+                    previewingVoiceId = null,
+                    previewErrorMessage = "You are not authorized to preview this custom voice.",
                     previewAuthError = true
                 )
             }
@@ -956,7 +967,7 @@ class HybridVoiceOutputService internal constructor(
         activeMessageId = null
         stopActivePlaybackOnly()
 
-        val trimmedUrl = gatewayUrl.trim()
+        val trimmedUrl = gatewayUrl.trim().trimEnd('/')
         if (!ttsGateway.isValidGatewayUrl(trimmedUrl)) {
             _outputState.update {
                 it.copy(
@@ -999,12 +1010,18 @@ class HybridVoiceOutputService internal constructor(
             )
         }
 
+        val resolvedPreviewUrl = resolveProtectedPreviewUrl(
+            gatewayUrl = trimmedUrl,
+            voice = voice,
+            cleanVoiceId = cleanVoiceId
+        )
+
         val targetFile = File(cacheDir, "$CACHE_FILE_PREFIX${UUID.randomUUID()}.mp3")
         streamingJob = scope.launch {
-            val result = if (voice.previewUrl.isNotBlank()) {
+            val result = if (resolvedPreviewUrl.isNotBlank()) {
                 ttsGateway.downloadPreviewAudioToFile(
                     gatewayUrl = trimmedUrl,
-                    previewUrl = voice.previewUrl,
+                    previewUrl = resolvedPreviewUrl,
                     targetFile = targetFile
                 )
             } else {
@@ -1388,6 +1405,43 @@ class HybridVoiceOutputService internal constructor(
             if (file.exists()) file.delete()
         } catch (_: Exception) {
         }
+    }
+
+    private fun resolveProtectedPreviewUrl(
+        gatewayUrl: String,
+        voice: VoiceProfile,
+        cleanVoiceId: String
+    ): String {
+        val raw = voice.previewUrl.trim()
+        val encodedVoiceId = URLEncoder.encode(cleanVoiceId, "UTF-8").replace("+", "%20")
+        val gatewayPreviewFallback = "$gatewayUrl/v1/voice/previews/$encodedVoiceId"
+        if (raw.isEmpty()) {
+            return ""
+        }
+        if (raw.startsWith("/")) {
+            return "$gatewayUrl$raw"
+        }
+        // Custom voices must always route through the authenticated Voice Gateway endpoint
+        // so Firebase ID token and X-Firebase-AppCheck headers are enforced.
+        if (voice.isCustom && !isSameHttpsOrigin(gatewayUrl, raw)) {
+            return gatewayPreviewFallback
+        }
+        return raw
+    }
+
+    private fun isSameHttpsOrigin(baseUrl: String, candidateUrl: String): Boolean {
+        val base = runCatching { URI(baseUrl) }.getOrNull() ?: return false
+        val target = runCatching { URI(candidateUrl) }.getOrNull() ?: return false
+        val baseScheme = base.scheme?.lowercase(Locale.US) ?: return false
+        val targetScheme = target.scheme?.lowercase(Locale.US) ?: return false
+        val baseHost = base.host?.lowercase(Locale.US) ?: return false
+        val targetHost = target.host?.lowercase(Locale.US) ?: return false
+        val basePort = if (base.port == -1) 443 else base.port
+        val targetPort = if (target.port == -1) 443 else target.port
+        return baseScheme == "https" &&
+            targetScheme == "https" &&
+            baseHost == targetHost &&
+            basePort == targetPort
     }
 
     private fun safeLogE(msg: String, t: Throwable? = null) {

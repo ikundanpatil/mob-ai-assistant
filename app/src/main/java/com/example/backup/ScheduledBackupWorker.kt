@@ -26,17 +26,21 @@ class ScheduledBackupWorker(
 
     override suspend fun doWork(): Result {
         val expectedOwnerUid = inputData.getString(KEY_OWNER_UID)
-        val db = MobDatabase.getInstance(applicationContext)
-        val conversationRepo = ConversationRepository(db.conversationDao())
-        val prefsRepo = UserPreferencesRepository(applicationContext)
+        val container = com.example.MobAppContainer.from(applicationContext)
+        // Use an isolated ConversationRepository instance so background worker UID scoping never
+        // mutates the foreground UI's activeOwnerUidFlow while sharing LocalCryptoManager & OkHttp pool.
+        val conversationRepo = ConversationRepository(
+            dao = container.database.conversationDao(),
+            cryptoManager = container.cryptoManager
+        )
 
         return executeScheduledBackupWork(
             expectedOwnerUid = expectedOwnerUid,
             activeUidProvider = { resolveFirebaseActiveUid(applicationContext) },
             conversationRepo = conversationRepo,
-            prefsStore = prefsRepo,
+            prefsStore = container.preferencesRepository,
             authProvider = GoogleDriveAuthManager(applicationContext),
-            driveApi = GoogleDriveBackupClient(),
+            driveApi = GoogleDriveBackupClient(httpClient = container.driveOkHttpClient),
             scheduler = WorkManagerBackupScheduler(applicationContext),
             runAttemptCount = runAttemptCount
         )

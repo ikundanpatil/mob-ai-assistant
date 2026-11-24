@@ -7,6 +7,7 @@ import path from "node:path";
 
 import { loadConfig } from "../src/config.js";
 import { FileOwnershipStore } from "../src/ownershipStore.js";
+import { FirestoreOwnershipStore } from "../src/firestoreOwnershipStore.js";
 import { createFirebaseVerifier } from "../src/firebaseVerify.js";
 import {
   assertSafeUpstreamAudioUrl,
@@ -623,4 +624,138 @@ test("assertSafeUpstreamAudioUrl blocks SSRF targets (loopback, metadata IP, pla
     assertSafeUpstreamAudioUrl("https://storage.googleapis.com/eleven-public-prod/premade.mp3"),
     "https://storage.googleapis.com/eleven-public-prod/premade.mp3"
   );
+});
+
+test("FirestoreOwnershipStore persists, queries, batch-reads, and deletes records via Firestore REST API", async () => {
+  const docs = new Map();
+  let metadataCalls = 0;
+
+  const mockFetch = async (url, init = {}) => {
+    if (url.startsWith("http://metadata.google.internal/")) {
+      metadataCalls += 1;
+      assert.equal(init.headers?.["Metadata-Flavor"], "Google");
+      return new Response(JSON.stringify({ access_token: "gcp-meta-tok", expires_in: 3600 }), {
+        status: 200,
+        headers: { "content-type": "application/json" }
+      });
+    }
+
+    assert.equal(init.headers?.Authorization, "Bearer gcp-meta-tok");
+    const method = (init.method || "GET").toUpperCase();
+
+    if (url.endsWith(":batchGet") && method === "POST") {
+      const { documents } = JSON.parse(init.body);
+      const rows = documents.map((docPath) => {
+        const id = decodeURIComponent(docPath.split("/").pop() || "");
+        const rec = docs.get(id);
+        return rec ? { found: rec } : { missing: docPath };
+      });
+      return new Response(JSON.stringify(rows), {
+        status: 200,
+        headers: { "content-type": "application/json" }
+      });
+    }
+
+    if (url.endsWith(":runQuery") && method === "POST") {
+      const q = JSON.parse(init.body);
+      const targetUid = q.structuredQuery.where.fieldFilter.value.stringValue;
+      const rows = [];
+      for (const rec of docs.values()) {
+        if (rec.fields.ownerUid.stringValue === targetUid) {
+          rows.push({ document: rec });
+        }
+      }
+      return new Response(JSON.stringify(rows.length ? rows : [{}]), {
+        status: 200,
+        headers: { "content-type": "application/json" }
+      });
+    }
+
+    const docId = decodeURIComponent(url.split("/").pop() || "");
+    if (method === "PATCH") {
+      const parsed = JSON.parse(init.body);
+      const docObj = {
+        name: `projects/gen-lang-client-0221832350/databases/test-db/documents/voice_ownership/${docId}`,
+        fields: parsed.fields
+      };
+      docs.set(docId, docObj);
+      return new Response(JSON.stringify(docObj), {
+        status: 200,
+        headers: { "content-type": "application/json" }
+      });
+    }
+    if (method === "GET") {
+      const existing = docs.get(docId);
+      if (!existing) {
+        return new Response(JSON.stringify({ error: { code: 404 } }), { status: 404 });
+      }
+      return new Response(JSON.stringify(existing), {
+        status: 200,
+        headers: { "content-type": "application/json" }
+      });
+    }
+    if (method === "DELETE") {
+      const existed = docs.delete(docId);
+      return new Response(null, { status: existed ? 200 : 404 });
+    }
+    return new Response("bad mock", { status: 500 });
+  };
+
+  const store = new FirestoreOwnershipStore({
+    projectId: "gen-lang-client-0221832350",
+    databaseId: "test-db",
+    collection: "voice_ownership",
+    fetchImpl: mockFetch,
+    nowMs: () => 1_760_000_000_000
+  });
+
+  await store.setOwner("v_a1", "uid-A", { name: "Alpha" });
+  await store.setOwner("v_b1", "uid-B", { name: "Beta" });
+
+  assert.equal(await store.getOwnerUid("v_a1"), "uid-A");
+  assert.equal(await store.getOwnerUid("v_missing"), null);
+  assert.equal(await store.isKnownCustomVoice("v_b1"), true);
+
+  const ownedByA = await store.listOwnedVoiceIds("uid-A");
+  assert.deepEqual(Array.from(ownedByA), ["v_a1"]);
+
+  const ownerMap = await store.getOwnerMap(["v_a1", "v_b1", "v_premade"]);
+  assert.equal(ownerMap.get("v_a1"), "uid-A");
+  assert.equal(ownerMap.get("v_b1"), "uid-B");
+  assert.equal(ownerMap.has("v_premade"), false);
+
+  assert.equal(await store.deleteVoice("v_a1"), true);
+  assert.equal(await store.deleteVoice("v_a1"), false);
+  assert.equal(await store.getOwnerUid("v_a1"), null);
+  // Metadata access token cached across calls
+  assert.equal(metadataCalls, 1);
+});
+
+test("App Check verifier fails closed when allowedAppIds is empty", async () => {
+  const keyPair = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const jwk = { ...keyPair.publicKey.export({ format: "jwk" }), kid: "k1", use: "sig", alg: "RS256" };
+  const nowSec = Math.floor(1_760_000_000_000 / 1000);
+  const verifier = createFirebaseVerifier({
+    projectId: "gen-lang-client-0221832350",
+    projectNumber: "538723653514",
+    allowedAppIds: [],
+    nowSeconds: () => nowSec,
+    fetchImpl: async () =>
+      new Response(JSON.stringify({ keys: [jwk] }), {
+        status: 200,
+        headers: { "content-type": "application/json", "cache-control": "max-age=3600" }
+      })
+  });
+  const tok = signRs256Jwt(
+    keyPair.privateKey,
+    { alg: "RS256", kid: "k1", typ: "JWT" },
+    {
+      iss: "https://firebaseappcheck.googleapis.com/538723653514",
+      aud: ["projects/538723653514"],
+      sub: "1:538723653514:android:e1f1c81080553fc9c05a73",
+      iat: nowSec - 5,
+      exp: nowSec + 600
+    }
+  );
+  await assert.rejects(() => verifier.verifyAppCheckToken(tok), (err) => err.code === "app_check_app_not_allowed");
 });

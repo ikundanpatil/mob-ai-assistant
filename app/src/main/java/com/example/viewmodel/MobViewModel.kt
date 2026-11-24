@@ -41,12 +41,14 @@ import com.example.services.LocalOfflineAssistant
 import com.example.services.NetworkPrivacyBoundary
 import com.example.services.OutboundDecision
 import com.example.services.NoOpVoiceSampleSource
+import com.example.services.RecordingLimitReason
 import com.example.services.SpeechService
 import com.example.services.SpeechState
 import com.example.services.StagedVoiceSample
 import com.example.services.VoiceCatalogGateway
 import com.example.services.VoiceOutputService
 import com.example.services.VoiceOutputState
+import com.example.services.VoiceSampleEvent
 import com.example.services.VoiceSampleSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -99,6 +101,8 @@ data class VoiceCloningUiState(
     val isRecording: Boolean = false,
     val recordingElapsedMs: Long = 0L,
     val stagedSample: StagedVoiceSample? = null,
+    val isPlayingSample: Boolean = false,
+    val sampleNotice: String? = null,
     val isUploading: Boolean = false,
     val deletingVoiceId: String? = null,
     val pendingDeleteVoice: VoiceProfile? = null,
@@ -236,6 +240,32 @@ class MobViewModel(
                     }
                 }
         }
+        viewModelScope.launch {
+            voiceSampleSource.events.collect { event ->
+                when (event) {
+                    is VoiceSampleEvent.RecordingAutoCompleted -> {
+                        speechService.cancel()
+                        voiceOutputService.stop()
+                        val noticeMsg = if (event.reason == RecordingLimitReason.MAX_DURATION) {
+                            "Reached 60-second recording limit. Listen or create your voice."
+                        } else {
+                            "Reached 10 MB recording limit. Listen or create your voice."
+                        }
+                        voiceCloningDraftFlow.value = voiceCloningDraftFlow.value.copy(
+                            stagedSample = event.sample,
+                            sampleNotice = noticeMsg,
+                            errorMessage = null
+                        )
+                    }
+                    is VoiceSampleEvent.RecordingFailed -> {
+                        voiceCloningDraftFlow.value = voiceCloningDraftFlow.value.copy(
+                            errorMessage = event.message,
+                            sampleNotice = null
+                        )
+                    }
+                }
+            }
+        }
     }
 
     private val activeMessagesFlow = combine(
@@ -287,10 +317,10 @@ class MobViewModel(
             PersonalVoiceUiState()
         } else {
             val filteredLocal = localCustomVoices
-                .filter { it.ownerUid.isNotBlank() && it.ownerUid == uid }
+                .filter { it.ownerUid.trim() == uid && it.ownerUid.isNotBlank() }
                 .map { it.copy(isCustom = true, ownerUid = uid) }
             val filteredCatalog = catalog.voices.filter { voice ->
-                !voice.isCustom || (voice.ownerUid.isNotBlank() && voice.ownerUid == uid)
+                !voice.isCustom || (voice.ownerUid.isNotBlank() && voice.ownerUid.trim() == uid)
             }
             val merged = mergeVoices(filteredLocal, filteredCatalog, uid)
             catalog.copy(voices = merged)
@@ -299,11 +329,14 @@ class MobViewModel(
 
     private val voiceCloningFlow = combine(
         voiceCloningDraftFlow,
-        voiceSampleSource.recordingState
-    ) { draft, recState ->
+        voiceSampleSource.recordingState,
+        voiceSampleSource.samplePlaybackState
+    ) { draft, recState, playState ->
         draft.copy(
             isRecording = recState.isRecording,
-            recordingElapsedMs = recState.elapsedMs
+            recordingElapsedMs = recState.elapsedMs,
+            isPlayingSample = playState.isPlaying,
+            errorMessage = draft.errorMessage ?: playState.errorMessage
         )
     }
 
@@ -552,7 +585,9 @@ class MobViewModel(
                 }
             }
             conversationRepository.deleteConversation(conversationId)
-            backupCoordinator?.refreshLocalEstimate()
+            if (showSettingsOverlayFlow.value) {
+                backupCoordinator?.refreshLocalEstimate()
+            }
         }
     }
 
@@ -567,7 +602,9 @@ class MobViewModel(
                 activeConversationIdFlow.value = null
             }
             conversationRepository.clearAllHistory()
-            backupCoordinator?.refreshLocalEstimate()
+            if (showSettingsOverlayFlow.value) {
+                backupCoordinator?.refreshLocalEstimate()
+            }
         }
     }
 
@@ -893,7 +930,7 @@ class MobViewModel(
     fun selectPersonalVoice(voice: VoiceProfile) {
         val uid = normalizeUid(authSessionProvider.authState.value.uid) ?: return
         if (voice.voiceId.isBlank()) return
-        if (voice.isCustom && voice.ownerUid.isNotBlank() && voice.ownerUid.trim() != uid) return
+        if (!hasStrictVoiceOwnership(voice, uid)) return
         viewModelScope.launch {
             preferencesRepository.setSelectedVoice(voice.voiceId, voice.name)
         }
@@ -920,7 +957,7 @@ class MobViewModel(
             )
             return
         }
-        if (voice.isCustom && voice.ownerUid.isNotBlank() && voice.ownerUid.trim() != uid) {
+        if (!hasStrictVoiceOwnership(voice, uid)) {
             personalVoiceStateFlow.value = personalVoiceStateFlow.value.copy(
                 errorMessage = "You are not authorized to preview this custom voice.",
                 isAuthError = true
@@ -1013,14 +1050,22 @@ class MobViewModel(
         // Release any active mic/playback owners before capturing a voice sample.
         speechService.cancel()
         voiceOutputService.stop()
+        voiceSampleSource.stopSamplePlayback()
+        voiceSampleSource.clearSamplePlaybackError()
 
         viewModelScope.launch {
             val previousSample = voiceCloningDraftFlow.value.stagedSample
             if (previousSample != null) {
                 voiceSampleSource.deleteSampleFile(previousSample.file)
-                voiceCloningDraftFlow.value = voiceCloningDraftFlow.value.copy(stagedSample = null)
+                voiceCloningDraftFlow.value = voiceCloningDraftFlow.value.copy(
+                    stagedSample = null,
+                    sampleNotice = null
+                )
             }
-            voiceCloningDraftFlow.value = voiceCloningDraftFlow.value.copy(errorMessage = null)
+            voiceCloningDraftFlow.value = voiceCloningDraftFlow.value.copy(
+                errorMessage = null,
+                sampleNotice = null
+            )
             val result = voiceSampleSource.startRecording()
             result.onFailure { err ->
                 voiceCloningDraftFlow.value = voiceCloningDraftFlow.value.copy(
@@ -1054,16 +1099,22 @@ class MobViewModel(
 
     fun onAudioFileSelected(uri: Uri) {
         if (voiceCloningDraftFlow.value.isUploading) return
+        voiceSampleSource.stopSamplePlayback()
+        voiceSampleSource.clearSamplePlaybackError()
         viewModelScope.launch {
             val previousSample = voiceCloningDraftFlow.value.stagedSample
             if (previousSample != null) {
                 voiceSampleSource.deleteSampleFile(previousSample.file)
-                voiceCloningDraftFlow.value = voiceCloningDraftFlow.value.copy(stagedSample = null)
+                voiceCloningDraftFlow.value = voiceCloningDraftFlow.value.copy(
+                    stagedSample = null,
+                    sampleNotice = null
+                )
             }
             val result = voiceSampleSource.stagePickedAudio(uri)
             result.onSuccess { sample ->
                 voiceCloningDraftFlow.value = voiceCloningDraftFlow.value.copy(
                     stagedSample = sample,
+                    sampleNotice = null,
                     errorMessage = null
                 )
             }.onFailure { err ->
@@ -1074,6 +1125,27 @@ class MobViewModel(
         }
     }
 
+    fun playStagedVoiceSample() {
+        val draft = voiceCloningDraftFlow.value
+        if (draft.isUploading || voiceSampleSource.recordingState.value.isRecording) return
+        val sample = draft.stagedSample
+        if (sample == null || !sample.file.exists()) {
+            voiceCloningDraftFlow.value = draft.copy(
+                errorMessage = "Record or select an audio voice sample first."
+            )
+            return
+        }
+        speechService.cancel()
+        voiceOutputService.stop()
+        voiceSampleSource.clearSamplePlaybackError()
+        voiceCloningDraftFlow.value = draft.copy(errorMessage = null)
+        voiceSampleSource.startSamplePlayback(sample.file)
+    }
+
+    fun stopStagedVoiceSamplePlayback() {
+        voiceSampleSource.stopSamplePlayback()
+    }
+
     fun onVoiceCloneMicPermissionDenied() {
         voiceCloningDraftFlow.value = voiceCloningDraftFlow.value.copy(
             errorMessage = "Microphone permission is required to record a voice sample. You can still select an existing audio recording."
@@ -1081,15 +1153,19 @@ class MobViewModel(
     }
 
     fun discardStagedSample() {
+        voiceSampleSource.stopSamplePlayback()
+        voiceSampleSource.clearSamplePlaybackError()
         val sample = voiceCloningDraftFlow.value.stagedSample
         voiceCloningDraftFlow.value = voiceCloningDraftFlow.value.copy(
             stagedSample = null,
+            sampleNotice = null,
             errorMessage = null
         )
         voiceSampleSource.deleteSampleFile(sample?.file)
     }
 
     fun clearVoiceCloningError() {
+        voiceSampleSource.clearSamplePlaybackError()
         voiceCloningDraftFlow.value = voiceCloningDraftFlow.value.copy(
             errorMessage = null,
             isAuthError = false,
@@ -1098,6 +1174,7 @@ class MobViewModel(
     }
 
     fun submitVoiceClone() {
+        voiceSampleSource.stopSamplePlayback()
         val auth = authSessionProvider.authState.value
         val uid = auth.uid?.trim().orEmpty()
         if (!auth.isSignedIn || uid.isEmpty()) {
@@ -1238,7 +1315,7 @@ class MobViewModel(
     fun requestDeleteCustomVoice(voice: VoiceProfile) {
         if (!voice.isCustom) return
         val uid = normalizeUid(authSessionProvider.authState.value.uid) ?: return
-        if (voice.ownerUid.isNotBlank() && voice.ownerUid.trim() != uid) return
+        if (!hasStrictVoiceOwnership(voice, uid)) return
         voiceCloningDraftFlow.value = voiceCloningDraftFlow.value.copy(
             pendingDeleteVoice = voice
         )
@@ -1256,7 +1333,7 @@ class MobViewModel(
         val uid = normalizeUid(auth.uid)
         voiceCloningDraftFlow.value = voiceCloningDraftFlow.value.copy(pendingDeleteVoice = null)
         if (!auth.isSignedIn || uid == null) return
-        if (!voice.isCustom || (voice.ownerUid.isNotBlank() && voice.ownerUid.trim() != uid)) return
+        if (!voice.isCustom || !hasStrictVoiceOwnership(voice, uid)) return
 
         viewModelScope.launch {
             voiceCloningDraftFlow.value = voiceCloningDraftFlow.value.copy(
@@ -1320,12 +1397,21 @@ class MobViewModel(
     }
 
     private suspend fun cleanupStagedVoiceSampleAndRecording() {
+        voiceSampleSource.stopSamplePlayback()
+        voiceSampleSource.clearSamplePlaybackError()
         runCatching { voiceSampleSource.cancelRecording() }
         val staged = voiceCloningDraftFlow.value.stagedSample
         if (staged != null) {
             voiceSampleSource.deleteSampleFile(staged.file)
         }
         voiceSampleSource.clearAllTempSamples()
+    }
+
+    private fun hasStrictVoiceOwnership(voice: VoiceProfile, uid: String?): Boolean {
+        if (!voice.isCustom) return true
+        val normalizedUid = normalizeUid(uid) ?: return false
+        val voiceOwner = voice.ownerUid.trim()
+        return voiceOwner.isNotEmpty() && voiceOwner == normalizedUid
     }
 
     private fun mergeVoices(
@@ -1529,7 +1615,6 @@ class MobViewModel(
 
                 if (shouldSaveToRoom) {
                     conversationRepository.addMessage(mobMsg)
-                    backupCoordinator?.refreshLocalEstimate()
                 } else {
                     ephemeralMessagesFlow.value = ephemeralMessagesFlow.value + mobMsg
                 }

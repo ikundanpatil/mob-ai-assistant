@@ -22,14 +22,25 @@ export function loadConfig(env = process.env) {
     fishAudioModel: (env.FISH_AUDIO_MODEL || "speech-1.6").trim(),
     allowInsecureLocalHttp: parseBoolean(env.ALLOW_INSECURE_LOCAL_HTTP, false),
     trustProxy: parseBoolean(env.TRUST_PROXY, true),
+    ownershipStoreMode: parseStoreMode(env.OWNERSHIP_STORE_MODE),
     ownershipStorePath: path.resolve(
       (env.VOICE_OWNERSHIP_STORE_PATH || "./data/voice-ownership.json").trim()
     ),
+    firestoreDatabaseId: (
+      env.FIRESTORE_DATABASE_ID || "ai-studio-android-mobaiass-cac70b53-6075-4fa7-a947-53723618ed88"
+    ).trim(),
+    firestoreCollection: (env.VOICE_OWNERSHIP_COLLECTION || "voice_ownership").trim(),
+    serviceAccountPath: (env.GOOGLE_APPLICATION_CREDENTIALS || "").trim(),
     rateLimitMaxRequests: parsePositiveInt(env.RATE_LIMIT_MAX_REQUESTS, 60),
     rateLimitWindowMs: parsePositiveInt(env.RATE_LIMIT_WINDOW_MS, 60_000),
     upstreamTimeoutMs: parsePositiveInt(env.UPSTREAM_TIMEOUT_MS, 25_000),
     maxCloneFileBytes: parsePositiveInt(env.MAX_CLONE_FILE_BYTES, 10 * 1024 * 1024)
   };
+}
+
+function parseStoreMode(raw) {
+  const normalized = String(raw || "file").trim().toLowerCase();
+  return normalized === "firestore" ? "firestore" : "file";
 }
 
 function parsePositiveInt(raw, fallback) {

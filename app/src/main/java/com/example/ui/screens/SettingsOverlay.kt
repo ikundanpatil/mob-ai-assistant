@@ -142,6 +142,8 @@ fun SettingsOverlay(
     onVoiceCloneFileSelected: (Uri) -> Unit = {},
     onVoiceCloneMicPermissionDenied: () -> Unit = {},
     onDiscardVoiceCloneSample: () -> Unit = {},
+    onPlayVoiceCloneSample: () -> Unit = {},
+    onStopVoiceCloneSamplePlayback: () -> Unit = {},
     onClearVoiceCloneError: () -> Unit = {},
     onSubmitVoiceClone: () -> Unit = {},
     onRequestDeleteCustomVoice: (VoiceProfile) -> Unit = {},
@@ -485,6 +487,8 @@ fun SettingsOverlay(
             onAudioFileSelected = onVoiceCloneFileSelected,
             onMicPermissionDenied = onVoiceCloneMicPermissionDenied,
             onDiscardSample = onDiscardVoiceCloneSample,
+            onPlaySample = onPlayVoiceCloneSample,
+            onStopSamplePlayback = onStopVoiceCloneSamplePlayback,
             onClearError = onClearVoiceCloneError,
             onSubmit = onSubmitVoiceClone,
             onDismiss = onCloseVoiceCloning

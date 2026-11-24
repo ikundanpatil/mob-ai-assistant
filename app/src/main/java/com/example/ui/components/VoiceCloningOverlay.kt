@@ -35,6 +35,7 @@ import androidx.compose.material.icons.outlined.AudioFile
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.AlertDialog
@@ -92,6 +93,8 @@ fun VoiceCloningOverlay(
     onCancelRecording: () -> Unit,
     onAudioFileSelected: (Uri) -> Unit,
     onMicPermissionDenied: () -> Unit,
+    onPlaySample: () -> Unit,
+    onStopSamplePlayback: () -> Unit,
     onDiscardSample: () -> Unit,
     onClearError: () -> Unit,
     onSubmit: () -> Unit,
@@ -408,7 +411,7 @@ fun VoiceCloningOverlay(
 
                     val staged = state.stagedSample
                     if (staged != null) {
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(14.dp))
@@ -416,10 +419,9 @@ fun VoiceCloningOverlay(
                                 .border(borderWidth, MobAccentLavender.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
                                 .padding(horizontal = 12.dp, vertical = 10.dp)
                                 .testTag("staged_voice_sample_card"),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
                                 Text(
                                     text = staged.displayName,
                                     style = MaterialTheme.typography.titleSmall,
@@ -439,26 +441,91 @@ fun VoiceCloningOverlay(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MobTextSecondary
                                 )
+                                if (!state.sampleNotice.isNullOrBlank()) {
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = state.sampleNotice,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MobAccentLavender,
+                                        modifier = Modifier.testTag("staged_voice_sample_notice")
+                                    )
+                                }
                             }
-                            TextButton(
-                                onClick = onDiscardSample,
-                                enabled = !state.isUploading,
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("discard_staged_sample_button")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.DeleteOutline,
-                                    contentDescription = null,
-                                    tint = MobError,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = stringResource(R.string.voice_clone_discard_sample_btn),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MobError
-                                )
+                                if (state.isPlayingSample) {
+                                    OutlinedButton(
+                                        onClick = onStopSamplePlayback,
+                                        enabled = !state.isUploading,
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(borderWidth, MobAccentLavender),
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MobAccentLavender),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .minimumInteractiveComponentSize()
+                                            .heightIn(min = 48.dp)
+                                            .testTag("stop_staged_sample_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Stop,
+                                            contentDescription = stringResource(R.string.cd_stop_staged_sample),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = stringResource(R.string.voice_clone_stop_sample_btn),
+                                            style = MaterialTheme.typography.labelLarge
+                                        )
+                                    }
+                                } else {
+                                    OutlinedButton(
+                                        onClick = onPlaySample,
+                                        enabled = !state.isUploading && !state.isRecording,
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(borderWidth, MobDivider),
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MobAccentLavender),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .minimumInteractiveComponentSize()
+                                            .heightIn(min = 48.dp)
+                                            .testTag("play_staged_sample_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.PlayArrow,
+                                            contentDescription = stringResource(R.string.cd_play_staged_sample),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = stringResource(R.string.voice_clone_play_sample_btn),
+                                            style = MaterialTheme.typography.labelLarge
+                                        )
+                                    }
+                                }
+                                TextButton(
+                                    onClick = onDiscardSample,
+                                    enabled = !state.isUploading,
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("discard_staged_sample_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.DeleteOutline,
+                                        contentDescription = null,
+                                        tint = MobError,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = stringResource(R.string.voice_clone_discard_sample_btn),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MobError
+                                    )
+                                }
                             }
                         }
                     }

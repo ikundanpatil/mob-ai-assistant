@@ -454,6 +454,20 @@ class BackupCryptoAndDriveTest {
         private val messages = MutableStateFlow<List<MessageEntity>>(emptyList())
         var failNextReplace = false
 
+        override suspend fun getBackupEstimateRow(ownerUid: String): com.example.data.local.BackupEstimateRow {
+            if (ownerUid.isBlank()) return com.example.data.local.BackupEstimateRow()
+            val ownedConvs = conversations.value.filter { it.ownerUid == ownerUid }
+            val ownedMsgs = messages.value.filter { it.ownerUid == ownerUid }
+            return com.example.data.local.BackupEstimateRow(
+                conversationCount = ownedConvs.size,
+                messageCount = ownedMsgs.size,
+                totalTitleChars = ownedConvs.sumOf { it.title.length.toLong() },
+                totalMessageChars = ownedMsgs.sumOf {
+                    it.content.length.toLong() + (it.actionLabel?.length?.toLong() ?: 0L) + (it.actionPayload?.length?.toLong() ?: 0L)
+                }
+            )
+        }
+
         override fun observeConversationsWithPreview(ownerUid: String): Flow<List<ConversationWithPreviewRow>> =
             conversations.map { list ->
                 list.filter { ownerUid.isNotBlank() && it.ownerUid == ownerUid }

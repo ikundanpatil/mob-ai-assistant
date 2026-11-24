@@ -6,10 +6,13 @@ import com.example.data.repository.ConversationRepository
 import com.example.data.repository.PreferencesStore
 import com.example.services.NetworkPrivacyBoundary
 import com.example.services.OutboundDecision
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 interface BackupScheduler {
@@ -52,7 +55,9 @@ class BackupRepository(
     private val scheduler: BackupScheduler? = null,
     private val currentTimeMillisProvider: () -> Long = { System.currentTimeMillis() },
     private val appVersionNameProvider: () -> String = { BuildConfig.VERSION_NAME },
-    initialOwnerUid: String? = null
+    initialOwnerUid: String? = null,
+    private val cpuDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) : DriveBackupCoordinator {
 
     @Volatile
@@ -113,24 +118,14 @@ class BackupRepository(
             return
         }
         runCatching {
-            val prefs = preferencesStore.preferencesFlow.first()
-            if (activeOwnerUid != uid || conversationRepository.currentActiveOwner() != uid) {
-                return
+            withContext(ioDispatcher) {
+                if (activeOwnerUid != uid || conversationRepository.currentActiveOwner() != uid) {
+                    return@withContext null
+                }
+                conversationRepository.estimateLocalBackupSizeBytes()
             }
-            val snapshot = conversationRepository.exportDecryptedSnapshot()
-            val payload = MobBackupPayloadV1(
-                backupId = UUID.randomUUID().toString(),
-                createdAtMs = currentTimeMillisProvider(),
-                appVersionName = appVersionNameProvider(),
-                preferences = BackupPreferencesSnapshot.from(prefs),
-                conversations = snapshot.conversations,
-                messages = snapshot.messages
-            )
-            val rawBytes = PureJsonCodec.serializePayload(payload).toByteArray(Charsets.UTF_8).size
-            // Base64 expansion (~4/3) + envelope JSON headers (~750 bytes)
-            ((rawBytes * 4L) / 3L) + 800L
         }.onSuccess { bytes ->
-            if (activeOwnerUid == uid) {
+            if (bytes != null && activeOwnerUid == uid) {
                 _estimatedBackupBytes.value = bytes
             }
         }
@@ -224,8 +219,10 @@ class BackupRepository(
             return Result.failure(IllegalStateException(msg))
         }
         return try {
-            val bundle = backupCrypto.createRecoveryBundle(passphrase)
-            val json = PureJsonCodec.serializeLocalRecoveryBundle(bundle)
+            val json = withContext(cpuDispatcher) {
+                val bundle = backupCrypto.createRecoveryBundle(passphrase)
+                PureJsonCodec.serializeLocalRecoveryBundle(bundle)
+            }
             if (activeOwnerUid != uid) {
                 return Result.failure(IllegalStateException("Account changed before recovery passphrase was saved."))
             }
@@ -345,7 +342,9 @@ class BackupRepository(
             return Result.failure(IllegalStateException(privacyDecision.reason))
         }
 
-        val bundleJson = preferencesStore.readWrappedRecoveryBundle()
+        val bundleJson = withContext(ioDispatcher) {
+            preferencesStore.readWrappedRecoveryBundle()
+        }
         if (activeOwnerUid != expectedUid) {
             return Result.failure(IllegalStateException("Account changed during backup."))
         }
@@ -356,7 +355,9 @@ class BackupRepository(
         }
 
         val localBundle = try {
-            PureJsonCodec.parseLocalRecoveryBundle(bundleJson)
+            withContext(cpuDispatcher) {
+                PureJsonCodec.parseLocalRecoveryBundle(bundleJson)
+            }
         } catch (e: Exception) {
             val msg = "Local recovery credential could not be read. Please re-enter your passphrase."
             _operationState.value = BackupOperationState.Error(msg)
@@ -371,7 +372,7 @@ class BackupRepository(
                 return Result.failure(IllegalStateException("Account changed before exporting conversations."))
             }
             val snapshot = conversationRepository.exportDecryptedSnapshot()
-            payload = MobBackupPayloadV1(
+            val builtPayload = MobBackupPayloadV1(
                 backupId = UUID.randomUUID().toString(),
                 createdAtMs = now,
                 appVersionName = appVersionNameProvider(),
@@ -379,8 +380,11 @@ class BackupRepository(
                 conversations = snapshot.conversations,
                 messages = snapshot.messages
             )
-            val envelope = backupCrypto.encryptPayload(payload, localBundle)
-            envelopeBytes = PureJsonCodec.serializeEnvelope(envelope).toByteArray(Charsets.UTF_8)
+            payload = builtPayload
+            envelopeBytes = withContext(cpuDispatcher) {
+                val envelope = backupCrypto.encryptPayload(builtPayload, localBundle)
+                PureJsonCodec.serializeEnvelope(envelope).toByteArray(Charsets.UTF_8)
+            }
             if (activeOwnerUid == expectedUid) {
                 _estimatedBackupBytes.value = envelopeBytes.size.toLong()
             }
@@ -504,19 +508,23 @@ class BackupRepository(
             }
         }
 
-        val localBundle = preferencesStore.readWrappedRecoveryBundle()?.let { raw ->
-            runCatching { PureJsonCodec.parseLocalRecoveryBundle(raw) }.getOrNull()
+        val localBundle = withContext(cpuDispatcher) {
+            preferencesStore.readWrappedRecoveryBundle()?.let { raw ->
+                runCatching { PureJsonCodec.parseLocalRecoveryBundle(raw) }.getOrNull()
+            }
         }
         if (activeOwnerUid != uid) {
             return Result.failure(IllegalStateException("Account changed during backup verification."))
         }
 
         return try {
-            val payload = backupCrypto.decryptEnvelopeBytes(
-                envelopeBytes = rawBytes,
-                recoveryPassphrase = recoveryPassphrase,
-                localBundle = localBundle
-            )
+            val payload = withContext(cpuDispatcher) {
+                backupCrypto.decryptEnvelopeBytes(
+                    envelopeBytes = rawBytes,
+                    recoveryPassphrase = recoveryPassphrase,
+                    localBundle = localBundle
+                )
+            }
             if (activeOwnerUid != uid || conversationRepository.currentActiveOwner() != uid) {
                 return Result.failure(IllegalStateException("Account changed before preparing restore preview."))
             }
@@ -560,12 +568,14 @@ class BackupRepository(
             if (activeOwnerUid != uid || conversationRepository.currentActiveOwner() != uid) {
                 return Result.failure(IllegalStateException("Account changed before restore could apply."))
             }
-            conversationRepository.restoreFromSnapshot(
-                conversations = preview.payload.conversations,
-                messages = preview.payload.messages,
-                replaceExisting = (mode == RestoreConflictMode.REPLACE_ALL),
-                keepLocalOnConflict = true
-            )
+            withContext(cpuDispatcher) {
+                conversationRepository.restoreFromSnapshot(
+                    conversations = preview.payload.conversations,
+                    messages = preview.payload.messages,
+                    replaceExisting = (mode == RestoreConflictMode.REPLACE_ALL),
+                    keepLocalOnConflict = true
+                )
+            }
             if (activeOwnerUid != uid) {
                 return Result.failure(IllegalStateException("Account changed during restore."))
             }

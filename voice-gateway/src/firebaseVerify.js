@@ -248,7 +248,7 @@ export function createFirebaseVerifier(options) {
     if (!appId) {
       throw new AuthVerificationError(403, "app_check_invalid", "app_check", "Firebase App Check app ID is missing.");
     }
-    if (allowedAppIds.length > 0 && !allowedAppIds.includes(appId)) {
+    if (!Array.isArray(allowedAppIds) || allowedAppIds.length === 0 || !allowedAppIds.includes(appId)) {
       throw new AuthVerificationError(403, "app_check_app_not_allowed", "app_check", "Firebase App Check app ID is not authorized.");
     }
 
