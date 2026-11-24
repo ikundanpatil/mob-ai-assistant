@@ -1,0 +1,14 @@
+{
+  "name": "mob-voice-gateway",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Authenticated HTTPS Voice Gateway for MOB AI Assistant (Firebase ID Token + App Check verified proxy for ElevenLabs STT/TTS/cloning and Fish Audio TTS).",
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test test/*.test.js"
+  }
+}

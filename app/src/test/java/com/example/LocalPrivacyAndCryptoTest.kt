@@ -81,11 +81,12 @@ class LocalPrivacyAndCryptoTest {
     fun `ConversationRepository encrypts Room records searches decrypted content and migrates legacy rows`() = runBlocking {
         val dao = InMemoryConversationDao()
         val crypto = LocalCryptoManager.createInMemoryForTesting()
-        val repo = ConversationRepository(dao, crypto)
+        val repo = ConversationRepository(dao, crypto, initialOwnerUid = "uid-test")
 
-        // Legacy unencrypted row seeded directly into Room
+        // Legacy unowned unencrypted row (v1->v2 migration leaves ownerUid='') AND a plaintext owned row
         val legacyTime = 1_750_000_000_000L
-        dao.upsertConversation(ConversationEntity("legacy_1", "Legacy Hospital Visit", legacyTime, legacyTime))
+        dao.upsertConversation(ConversationEntity("legacy_unowned", "Legacy Unowned", legacyTime, legacyTime, ownerUid = ""))
+        dao.upsertConversation(ConversationEntity("legacy_1", "Legacy Hospital Visit", legacyTime, legacyTime, ownerUid = "uid-test"))
         dao.insertMessage(
             MessageEntity(
                 id = "legacy_m1",
@@ -96,19 +97,26 @@ class LocalPrivacyAndCryptoTest {
                 actionType = DeviceActionType.CREATE_REMINDER.name,
                 actionLabel = "Save Reminder",
                 actionPayload = "Insurance card",
-                timestamp = legacyTime
+                timestamp = legacyTime,
+                ownerUid = "uid-test"
             )
         )
 
-        // Legacy row readable pre-migration
+        // Legacy unowned row must NEVER leak to signed-in account, while owned row is readable
         val beforeMig = repo.observeConversations("insurance").first()
         assertEquals(1, beforeMig.size)
         assertEquals("Legacy Hospital Visit", beforeMig.first().title)
+        assertTrue(repo.observeConversations("Unowned").first().isEmpty())
 
-        // Run non-destructive migration
+        // Run non-destructive encryption migration across both owned & legacy unowned rows
         val migratedCount = repo.migrateLegacyPlaintextRecords()
-        assertEquals(2, migratedCount)
+        assertEquals(3, migratedCount)
         assertEquals("Zero rows re-encrypted on second run", 0, repo.migrateLegacyPlaintextRecords())
+        assertEquals(
+            "Unowned legacy row must keep blank ownerUid",
+            "",
+            dao.getAllConversationsForEncryptionMigrationOnce().first { it.id == "legacy_unowned" }.ownerUid
+        )
 
         // Write a new encrypted conversation
         val convId = repo.createConversation("Call Dr. Mehta")
@@ -125,8 +133,8 @@ class LocalPrivacyAndCryptoTest {
         )
 
         // Raw DAO strings MUST NOT contain plaintext secrets
-        val rawConvs = dao.getAllConversationsOnce()
-        val rawMsgs = dao.getAllMessagesOnce()
+        val rawConvs = dao.getAllConversationsForEncryptionMigrationOnce()
+        val rawMsgs = dao.getAllMessagesForEncryptionMigrationOnce()
         assertTrue(rawConvs.all { it.title.startsWith("enc:v1:") })
         assertTrue(rawMsgs.all { it.content.startsWith("enc:v1:") })
         assertFalse(rawMsgs.any { it.content.contains("clinic timing") || it.actionPayload?.contains("9876543210") == true })
@@ -200,34 +208,55 @@ class LocalPrivacyAndCryptoTest {
         private val conversations = MutableStateFlow<List<ConversationEntity>>(emptyList())
         private val messages = MutableStateFlow<List<MessageEntity>>(emptyList())
 
-        override fun observeConversationsWithPreview(): Flow<List<ConversationWithPreviewRow>> =
+        override fun observeConversationsWithPreview(ownerUid: String): Flow<List<ConversationWithPreviewRow>> =
             conversations.map { list ->
                 val msgs = messages.value
-                list.sortedByDescending { it.updatedAt }.map { c ->
-                    ConversationWithPreviewRow(
-                        id = c.id,
-                        title = c.title,
-                        createdAt = c.createdAt,
-                        updatedAt = c.updatedAt,
-                        lastMessagePreview = msgs.filter { it.conversationId == c.id }.maxByOrNull { it.timestamp }?.content
-                    )
-                }
+                list.filter { ownerUid.isNotBlank() && it.ownerUid == ownerUid }
+                    .sortedByDescending { it.updatedAt }
+                    .map { c ->
+                        ConversationWithPreviewRow(
+                            id = c.id,
+                            title = c.title,
+                            createdAt = c.createdAt,
+                            updatedAt = c.updatedAt,
+                            lastMessagePreview = msgs.filter { it.conversationId == c.id && it.ownerUid == ownerUid }
+                                .maxByOrNull { it.timestamp }?.content,
+                            ownerUid = c.ownerUid
+                        )
+                    }
             }
 
-        override fun searchConversationsWithPreview(query: String): Flow<List<ConversationWithPreviewRow>> =
-            observeConversationsWithPreview()
+        override fun searchConversationsWithPreview(ownerUid: String, query: String): Flow<List<ConversationWithPreviewRow>> =
+            observeConversationsWithPreview(ownerUid)
 
-        override fun observeMessages(conversationId: String): Flow<List<MessageEntity>> =
-            messages.map { list -> list.filter { it.conversationId == conversationId } }
+        override fun observeMessages(ownerUid: String, conversationId: String): Flow<List<MessageEntity>> =
+            messages.map { list ->
+                list.filter { ownerUid.isNotBlank() && it.ownerUid == ownerUid && it.conversationId == conversationId }
+            }
 
-        override fun observeAllMessages(): Flow<List<MessageEntity>> = messages
+        override fun observeAllMessages(ownerUid: String): Flow<List<MessageEntity>> =
+            messages.map { list -> list.filter { ownerUid.isNotBlank() && it.ownerUid == ownerUid } }
 
-        override suspend fun getAllConversationsOnce(): List<ConversationEntity> = conversations.value
+        override suspend fun getAllConversationsOnce(ownerUid: String): List<ConversationEntity> =
+            if (ownerUid.isBlank()) emptyList() else conversations.value.filter { it.ownerUid == ownerUid }
 
-        override suspend fun getAllMessagesOnce(): List<MessageEntity> = messages.value
+        override suspend fun getConversationForOwnerOnce(ownerUid: String, conversationId: String): ConversationEntity? =
+            if (ownerUid.isBlank()) null else conversations.value.firstOrNull { it.id == conversationId && it.ownerUid == ownerUid }
 
-        override suspend fun getMessagesOnce(conversationId: String): List<MessageEntity> =
-            messages.value.filter { it.conversationId == conversationId }
+        override suspend fun getConversationOwner(conversationId: String): String? =
+            conversations.value.firstOrNull { it.id == conversationId }?.ownerUid
+
+        override suspend fun getMessageOwner(messageId: String): String? =
+            messages.value.firstOrNull { it.id == messageId }?.ownerUid
+
+        override suspend fun getAllMessagesOnce(ownerUid: String): List<MessageEntity> =
+            if (ownerUid.isBlank()) emptyList() else messages.value.filter { it.ownerUid == ownerUid }
+
+        override suspend fun getMessagesOnce(ownerUid: String, conversationId: String): List<MessageEntity> =
+            if (ownerUid.isBlank()) emptyList() else messages.value.filter { it.ownerUid == ownerUid && it.conversationId == conversationId }
+
+        override suspend fun getAllConversationsForEncryptionMigrationOnce(): List<ConversationEntity> = conversations.value
+        override suspend fun getAllMessagesForEncryptionMigrationOnce(): List<MessageEntity> = messages.value
 
         override suspend fun upsertConversation(conversation: ConversationEntity) {
             conversations.value = conversations.value.filterNot { it.id == conversation.id } + conversation
@@ -245,50 +274,58 @@ class LocalPrivacyAndCryptoTest {
             messages.forEach { insertMessage(it) }
         }
 
-        override suspend fun updateConversationMeta(id: String, title: String, updatedAt: Long) {
+        override suspend fun updateConversationMeta(ownerUid: String, id: String, title: String, updatedAt: Long) {
+            if (ownerUid.isBlank()) return
             conversations.value = conversations.value.map {
-                if (it.id == id) it.copy(title = title, updatedAt = updatedAt) else it
+                if (it.id == id && it.ownerUid == ownerUid) it.copy(title = title, updatedAt = updatedAt) else it
             }
         }
 
-        override suspend fun touchConversation(id: String, updatedAt: Long) {
+        override suspend fun touchConversation(ownerUid: String, id: String, updatedAt: Long) {
+            if (ownerUid.isBlank()) return
             conversations.value = conversations.value.map {
-                if (it.id == id) it.copy(updatedAt = updatedAt) else it
+                if (it.id == id && it.ownerUid == ownerUid) it.copy(updatedAt = updatedAt) else it
             }
         }
 
-        override suspend fun deleteMessagesForConversation(id: String) {
-            messages.value = messages.value.filterNot { it.conversationId == id }
+        override suspend fun deleteMessagesForConversation(ownerUid: String, id: String) {
+            if (ownerUid.isBlank()) return
+            messages.value = messages.value.filterNot { it.conversationId == id && it.ownerUid == ownerUid }
         }
 
-        override suspend fun deleteConversationRowById(id: String) {
-            conversations.value = conversations.value.filterNot { it.id == id }
+        override suspend fun deleteConversationRowById(ownerUid: String, id: String) {
+            if (ownerUid.isBlank()) return
+            conversations.value = conversations.value.filterNot { it.id == id && it.ownerUid == ownerUid }
         }
 
-        override suspend fun deleteConversationById(id: String) {
-            deleteMessagesForConversation(id)
-            deleteConversationRowById(id)
+        override suspend fun deleteConversationById(ownerUid: String, id: String) {
+            deleteMessagesForConversation(ownerUid, id)
+            deleteConversationRowById(ownerUid, id)
         }
 
-        override suspend fun deleteAllMessages() {
-            messages.value = emptyList()
+        override suspend fun deleteAllMessagesForOwner(ownerUid: String) {
+            if (ownerUid.isBlank()) return
+            messages.value = messages.value.filterNot { it.ownerUid == ownerUid }
         }
 
-        override suspend fun deleteAllConversations() {
-            conversations.value = emptyList()
+        override suspend fun deleteAllConversationsForOwner(ownerUid: String) {
+            if (ownerUid.isBlank()) return
+            conversations.value = conversations.value.filterNot { it.ownerUid == ownerUid }
         }
 
-        override suspend fun clearAllHistory() {
-            deleteAllMessages()
-            deleteAllConversations()
+        override suspend fun clearAllHistory(ownerUid: String) {
+            deleteAllMessagesForOwner(ownerUid)
+            deleteAllConversationsForOwner(ownerUid)
         }
 
-        override suspend fun replaceAllConversationsAndMessages(
+        override suspend fun replaceAllConversationsAndMessagesForOwner(
+            ownerUid: String,
             conversations: List<ConversationEntity>,
             messages: List<MessageEntity>
         ) {
-            deleteAllMessages()
-            deleteAllConversations()
+            if (ownerUid.isBlank()) return
+            deleteAllMessagesForOwner(ownerUid)
+            deleteAllConversationsForOwner(ownerUid)
             upsertConversations(conversations)
             insertMessages(messages)
         }

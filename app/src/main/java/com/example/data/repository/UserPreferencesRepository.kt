@@ -2,6 +2,7 @@ package com.example.data.repository
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -23,7 +24,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
 import java.security.MessageDigest
 
 private val Context.mobDataStore: DataStore<Preferences> by preferencesDataStore(name = "mob_prefs")
@@ -44,9 +44,13 @@ interface PreferencesStore {
     suspend fun setHapticsEnabled(enabled: Boolean)
     suspend fun setSaveHistoryLocally(enabled: Boolean)
 
-    // Per-user isolated personal voice selection & cloned profiles (keyed by Firebase UID)
+    // Per-user isolated account & voice preferences (keyed by Firebase UID)
     val customVoicesFlow: Flow<List<VoiceProfile>>
+    suspend fun setActiveUser(uid: String?) {
+        setActiveVoiceUser(uid)
+    }
     suspend fun setActiveVoiceUser(uid: String?)
+    suspend fun clearSignedOutTransientPreferences() {}
     suspend fun setSelectedVoice(voiceId: String, voiceName: String)
     suspend fun clearSelectedVoice()
     suspend fun saveCustomVoiceProfile(voice: VoiceProfile)
@@ -67,46 +71,90 @@ interface PreferencesStore {
     suspend fun applyRestoredPreferences(restored: UserPreferences)
 }
 
-class UserPreferencesRepository(
-    private val context: Context,
-    private val cryptoManager: LocalCryptoManager = LocalCryptoManager()
+class UserPreferencesRepository internal constructor(
+    private val dataStore: DataStore<Preferences>,
+    private val cryptoManager: LocalCryptoManager = LocalCryptoManager(),
+    initialUid: String? = null
 ) : PreferencesStore {
 
-    private val activeVoiceUidFlow = MutableStateFlow<String?>(null)
+    constructor(
+        context: Context,
+        cryptoManager: LocalCryptoManager = LocalCryptoManager(),
+        initialUid: String? = null
+    ) : this(context.mobDataStore, cryptoManager, initialUid)
+
+    private val activeUserUidFlow = MutableStateFlow(normalizeUid(initialUid))
+
+    private class ScopedPreferenceKeys(prefix: String) {
+        val userName = stringPreferencesKey("${prefix}user_name")
+        val preferredMode = stringPreferencesKey("${prefix}preferred_mode")
+        val ttsEnabled = booleanPreferencesKey("${prefix}tts_enabled")
+        val sttProvider = stringPreferencesKey("${prefix}stt_provider")
+        val ttsProvider = stringPreferencesKey("${prefix}tts_provider")
+        val speechRate = stringPreferencesKey("${prefix}speech_rate")
+        val voiceGatewayUrl = stringPreferencesKey("${prefix}voice_gateway_url")
+        val language = stringPreferencesKey("${prefix}language")
+        val notificationsEnabled = booleanPreferencesKey("${prefix}notifications_enabled")
+        val textScale = stringPreferencesKey("${prefix}text_scale")
+        val highContrastBorders = booleanPreferencesKey("${prefix}high_contrast_borders")
+        val hapticsEnabled = booleanPreferencesKey("${prefix}haptics_enabled")
+        val saveHistoryLocally = booleanPreferencesKey("${prefix}save_history_locally")
+        val cloudAiConsent = booleanPreferencesKey("${prefix}cloud_ai_consent")
+        val cloudVoiceConsent = booleanPreferencesKey("${prefix}cloud_voice_consent")
+        val googleDriveConnected = booleanPreferencesKey("${prefix}google_drive_connected")
+        val googleDriveAccountEmail = stringPreferencesKey("${prefix}google_drive_account_email")
+        val autoBackupEnabled = booleanPreferencesKey("${prefix}auto_backup_enabled")
+        val lastBackupTimestampMs = longPreferencesKey("${prefix}last_backup_timestamp_ms")
+        val lastBackupSizeBytes = longPreferencesKey("${prefix}last_backup_size_bytes")
+        val lastBackupStatus = stringPreferencesKey("${prefix}last_backup_status")
+        val hasRecoveryCredential = booleanPreferencesKey("${prefix}has_recovery_credential")
+        val wrappedRecoveryBundle = stringPreferencesKey("${prefix}wrapped_recovery_bundle")
+
+        val allKeys: List<Preferences.Key<*>> = listOf(
+            userName,
+            preferredMode,
+            ttsEnabled,
+            sttProvider,
+            ttsProvider,
+            speechRate,
+            voiceGatewayUrl,
+            language,
+            notificationsEnabled,
+            textScale,
+            highContrastBorders,
+            hapticsEnabled,
+            saveHistoryLocally,
+            cloudAiConsent,
+            cloudVoiceConsent,
+            googleDriveConnected,
+            googleDriveAccountEmail,
+            autoBackupEnabled,
+            lastBackupTimestampMs,
+            lastBackupSizeBytes,
+            lastBackupStatus,
+            hasRecoveryCredential,
+            wrappedRecoveryBundle
+        )
+    }
 
     private object Keys {
-        val USER_NAME = stringPreferencesKey("user_name")
-        val PREFERRED_MODE = stringPreferencesKey("preferred_mode")
-        val TTS_ENABLED = booleanPreferencesKey("tts_enabled")
-        val STT_PROVIDER = stringPreferencesKey("stt_provider")
-        val TTS_PROVIDER = stringPreferencesKey("tts_provider")
-        val SPEECH_RATE = stringPreferencesKey("speech_rate")
-        val VOICE_GATEWAY_URL = stringPreferencesKey("voice_gateway_url")
-        val LANGUAGE = stringPreferencesKey("language")
-        val NOTIFICATIONS_ENABLED = booleanPreferencesKey("notifications_enabled")
-        val TEXT_SCALE = stringPreferencesKey("text_scale")
-        val HIGH_CONTRAST_BORDERS = booleanPreferencesKey("high_contrast_borders")
-        val HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
-        val SAVE_HISTORY_LOCALLY = booleanPreferencesKey("save_history_locally")
+        val signedOutKeys = ScopedPreferenceKeys("guest_")
 
-        val CLOUD_AI_CONSENT = booleanPreferencesKey("cloud_ai_consent")
-        val CLOUD_VOICE_CONSENT = booleanPreferencesKey("cloud_voice_consent")
-        val GOOGLE_DRIVE_CONNECTED = booleanPreferencesKey("google_drive_connected")
-        val GOOGLE_DRIVE_ACCOUNT_EMAIL = stringPreferencesKey("google_drive_account_email")
-        val AUTO_BACKUP_ENABLED = booleanPreferencesKey("auto_backup_enabled")
-        val LAST_BACKUP_TIMESTAMP_MS = longPreferencesKey("last_backup_timestamp_ms")
-        val LAST_BACKUP_SIZE_BYTES = longPreferencesKey("last_backup_size_bytes")
-        val LAST_BACKUP_STATUS = stringPreferencesKey("last_backup_status")
-        val HAS_RECOVERY_CREDENTIAL = booleanPreferencesKey("has_recovery_credential")
-        val WRAPPED_RECOVERY_BUNDLE = stringPreferencesKey("wrapped_recovery_bundle")
+        fun accountKeys(uid: String): ScopedPreferenceKeys {
+            val digest = sha256HexPrefix("mob_account_v1:$uid")
+            return ScopedPreferenceKeys("acct_${digest}_")
+        }
 
         fun userVoicePrefsKey(uid: String): Preferences.Key<String> {
-            val digest = MessageDigest.getInstance("SHA-256")
-                .digest("mob_voice_v1:$uid".toByteArray(Charsets.UTF_8))
-                .take(16)
-                .joinToString("") { "%02x".format(it) }
+            val digest = sha256HexPrefix("mob_voice_v1:$uid")
             return stringPreferencesKey("voice_user_$digest")
         }
+
+        private fun sha256HexPrefix(input: String): String =
+            MessageDigest.getInstance("SHA-256")
+                .digest(input.toByteArray(Charsets.UTF_8))
+                .take(16)
+                .joinToString("") { "%02x".format(it) }
     }
 
     private data class UserVoiceProfilePref(
@@ -117,74 +165,131 @@ class UserPreferencesRepository(
     )
 
     override val customVoicesFlow: Flow<List<VoiceProfile>> = combine(
-        context.mobDataStore.data,
-        activeVoiceUidFlow
+        dataStore.data,
+        activeUserUidFlow
     ) { prefs, activeUid ->
         if (activeUid.isNullOrBlank()) {
             emptyList()
         } else {
-            readUserVoicePrefs(prefs[Keys.userVoicePrefsKey(activeUid)]).customVoices
+            readUserVoicePrefs(
+                rawEncrypted = prefs[Keys.userVoicePrefsKey(activeUid)],
+                expectedUid = activeUid
+            ).customVoices
         }
     }
 
     override val preferencesFlow: Flow<UserPreferences> = combine(
-        context.mobDataStore.data,
-        activeVoiceUidFlow
+        dataStore.data,
+        activeUserUidFlow
     ) { prefs, activeUid ->
-        val baseTtsProvider = prefs[Keys.TTS_PROVIDER]
-            ?.let { runCatching { TtsProviderMode.valueOf(it) }.getOrNull() }
-            ?: TtsProviderMode.ELEVENLABS
-
-        val userVoice = if (activeUid.isNullOrBlank()) {
-            UserVoiceProfilePref()
+        if (activeUid.isNullOrBlank()) {
+            val guest = Keys.signedOutKeys
+            val guestTtsProvider = prefs[guest.ttsProvider]
+                ?.let { runCatching { TtsProviderMode.valueOf(it) }.getOrNull() }
+                ?: TtsProviderMode.ELEVENLABS
+            UserPreferences(
+                userName = "",
+                preferredMode = prefs[guest.preferredMode]
+                    ?.let { runCatching { InteractionMode.valueOf(it) }.getOrNull() }
+                    ?: InteractionMode.AUTO,
+                ttsEnabled = prefs[guest.ttsEnabled] ?: true,
+                sttProvider = prefs[guest.sttProvider]
+                    ?.let { runCatching { SttProviderMode.valueOf(it) }.getOrNull() }
+                    ?: SttProviderMode.AUTO,
+                ttsProvider = guestTtsProvider,
+                speechRate = prefs[guest.speechRate]
+                    ?.let { runCatching { SpeechRateOption.valueOf(it) }.getOrNull() }
+                    ?: SpeechRateOption.NORMAL,
+                voiceGatewayUrl = decryptOptionalPref(prefs[guest.voiceGatewayUrl]),
+                selectedVoiceId = "",
+                selectedVoiceName = "",
+                language = prefs[guest.language]
+                    ?.let { runCatching { MobLanguage.valueOf(it) }.getOrNull() }
+                    ?: MobLanguage.ENGLISH,
+                notificationsEnabled = prefs[guest.notificationsEnabled] ?: true,
+                textScale = prefs[guest.textScale]
+                    ?.let { runCatching { TextScaleOption.valueOf(it) }.getOrNull() }
+                    ?: TextScaleOption.STANDARD,
+                highContrastBorders = prefs[guest.highContrastBorders] ?: false,
+                hapticsEnabled = prefs[guest.hapticsEnabled] ?: true,
+                saveHistoryLocally = prefs[guest.saveHistoryLocally] ?: true,
+                cloudAiConsent = prefs[guest.cloudAiConsent] ?: true,
+                cloudVoiceConsent = prefs[guest.cloudVoiceConsent] ?: false,
+                googleDriveConnected = false,
+                googleDriveAccountEmail = "",
+                autoBackupEnabled = false,
+                lastBackupTimestampMs = 0L,
+                lastBackupSizeBytes = 0L,
+                lastBackupStatus = "",
+                hasRecoveryCredential = false
+            )
         } else {
-            readUserVoicePrefs(prefs[Keys.userVoicePrefsKey(activeUid)])
-        }
+            val acct = Keys.accountKeys(activeUid)
+            val userVoice = readUserVoicePrefs(
+                rawEncrypted = prefs[Keys.userVoicePrefsKey(activeUid)],
+                expectedUid = activeUid
+            )
+            val accountTtsFallback = prefs[acct.ttsProvider]
+                ?.let { runCatching { TtsProviderMode.valueOf(it) }.getOrNull() }
+                ?: TtsProviderMode.ELEVENLABS
 
-        UserPreferences(
-            userName = decryptOptionalPref(prefs[Keys.USER_NAME]),
-            preferredMode = prefs[Keys.PREFERRED_MODE]
-                ?.let { runCatching { InteractionMode.valueOf(it) }.getOrNull() }
-                ?: InteractionMode.AUTO,
-            ttsEnabled = prefs[Keys.TTS_ENABLED] ?: true,
-            sttProvider = prefs[Keys.STT_PROVIDER]
-                ?.let { runCatching { SttProviderMode.valueOf(it) }.getOrNull() }
-                ?: SttProviderMode.AUTO,
-            ttsProvider = userVoice.ttsProvider ?: baseTtsProvider,
-            speechRate = prefs[Keys.SPEECH_RATE]
-                ?.let { runCatching { SpeechRateOption.valueOf(it) }.getOrNull() }
-                ?: SpeechRateOption.NORMAL,
-            voiceGatewayUrl = decryptOptionalPref(prefs[Keys.VOICE_GATEWAY_URL]),
-            selectedVoiceId = userVoice.voiceId,
-            selectedVoiceName = userVoice.voiceName,
-            language = prefs[Keys.LANGUAGE]
-                ?.let { runCatching { MobLanguage.valueOf(it) }.getOrNull() }
-                ?: MobLanguage.ENGLISH,
-            notificationsEnabled = prefs[Keys.NOTIFICATIONS_ENABLED] ?: true,
-            textScale = prefs[Keys.TEXT_SCALE]
-                ?.let { runCatching { TextScaleOption.valueOf(it) }.getOrNull() }
-                ?: TextScaleOption.STANDARD,
-            highContrastBorders = prefs[Keys.HIGH_CONTRAST_BORDERS] ?: false,
-            hapticsEnabled = prefs[Keys.HAPTICS_ENABLED] ?: true,
-            saveHistoryLocally = prefs[Keys.SAVE_HISTORY_LOCALLY] ?: true,
-            cloudAiConsent = prefs[Keys.CLOUD_AI_CONSENT] ?: true,
-            cloudVoiceConsent = prefs[Keys.CLOUD_VOICE_CONSENT] ?: false,
-            googleDriveConnected = prefs[Keys.GOOGLE_DRIVE_CONNECTED] ?: false,
-            googleDriveAccountEmail = decryptOptionalPref(prefs[Keys.GOOGLE_DRIVE_ACCOUNT_EMAIL]),
-            autoBackupEnabled = prefs[Keys.AUTO_BACKUP_ENABLED] ?: false,
-            lastBackupTimestampMs = prefs[Keys.LAST_BACKUP_TIMESTAMP_MS] ?: 0L,
-            lastBackupSizeBytes = prefs[Keys.LAST_BACKUP_SIZE_BYTES] ?: 0L,
-            lastBackupStatus = prefs[Keys.LAST_BACKUP_STATUS].orEmpty(),
-            hasRecoveryCredential = prefs[Keys.HAS_RECOVERY_CREDENTIAL] ?: false
-        )
+            UserPreferences(
+                userName = decryptOptionalPref(prefs[acct.userName]),
+                preferredMode = prefs[acct.preferredMode]
+                    ?.let { runCatching { InteractionMode.valueOf(it) }.getOrNull() }
+                    ?: InteractionMode.AUTO,
+                ttsEnabled = prefs[acct.ttsEnabled] ?: true,
+                sttProvider = prefs[acct.sttProvider]
+                    ?.let { runCatching { SttProviderMode.valueOf(it) }.getOrNull() }
+                    ?: SttProviderMode.AUTO,
+                ttsProvider = userVoice.ttsProvider ?: accountTtsFallback,
+                speechRate = prefs[acct.speechRate]
+                    ?.let { runCatching { SpeechRateOption.valueOf(it) }.getOrNull() }
+                    ?: SpeechRateOption.NORMAL,
+                voiceGatewayUrl = decryptOptionalPref(prefs[acct.voiceGatewayUrl]),
+                selectedVoiceId = userVoice.voiceId,
+                selectedVoiceName = userVoice.voiceName,
+                language = prefs[acct.language]
+                    ?.let { runCatching { MobLanguage.valueOf(it) }.getOrNull() }
+                    ?: MobLanguage.ENGLISH,
+                notificationsEnabled = prefs[acct.notificationsEnabled] ?: true,
+                textScale = prefs[acct.textScale]
+                    ?.let { runCatching { TextScaleOption.valueOf(it) }.getOrNull() }
+                    ?: TextScaleOption.STANDARD,
+                highContrastBorders = prefs[acct.highContrastBorders] ?: false,
+                hapticsEnabled = prefs[acct.hapticsEnabled] ?: true,
+                saveHistoryLocally = prefs[acct.saveHistoryLocally] ?: true,
+                cloudAiConsent = prefs[acct.cloudAiConsent] ?: true,
+                cloudVoiceConsent = prefs[acct.cloudVoiceConsent] ?: false,
+                googleDriveConnected = prefs[acct.googleDriveConnected] ?: false,
+                googleDriveAccountEmail = decryptOptionalPref(prefs[acct.googleDriveAccountEmail]),
+                autoBackupEnabled = prefs[acct.autoBackupEnabled] ?: false,
+                lastBackupTimestampMs = prefs[acct.lastBackupTimestampMs] ?: 0L,
+                lastBackupSizeBytes = prefs[acct.lastBackupSizeBytes] ?: 0L,
+                lastBackupStatus = prefs[acct.lastBackupStatus].orEmpty(),
+                hasRecoveryCredential = prefs[acct.hasRecoveryCredential] ?: false
+            )
+        }
+    }
+
+    override suspend fun setActiveUser(uid: String?) {
+        activeUserUidFlow.value = normalizeUid(uid)
     }
 
     override suspend fun setActiveVoiceUser(uid: String?) {
-        activeVoiceUidFlow.value = uid?.trim()?.takeIf { it.isNotEmpty() }
+        setActiveUser(uid)
+    }
+
+    override suspend fun clearSignedOutTransientPreferences() {
+        dataStore.edit { prefs ->
+            Keys.signedOutKeys.allKeys.forEach { key ->
+                prefs.remove(key)
+            }
+        }
     }
 
     override suspend fun setSelectedVoice(voiceId: String, voiceName: String) {
-        val uid = activeVoiceUidFlow.value ?: return
+        val uid = activeUserUidFlow.value?.takeIf { it.isNotBlank() } ?: return
         val cleanId = voiceId.trim().take(128)
         val cleanName = voiceName.trim().take(80)
         if (cleanId.isEmpty()) {
@@ -192,8 +297,8 @@ class UserPreferencesRepository(
             return
         }
         val key = Keys.userVoicePrefsKey(uid)
-        context.mobDataStore.edit { prefs ->
-            val existing = readUserVoicePrefs(prefs[key])
+        dataStore.edit { prefs ->
+            val existing = readUserVoicePrefs(prefs[key], uid)
             val payload = encodeUserVoicePrefs(
                 existing.copy(
                     voiceId = cleanId,
@@ -206,10 +311,10 @@ class UserPreferencesRepository(
     }
 
     override suspend fun clearSelectedVoice() {
-        val uid = activeVoiceUidFlow.value ?: return
+        val uid = activeUserUidFlow.value?.takeIf { it.isNotBlank() } ?: return
         val key = Keys.userVoicePrefsKey(uid)
-        context.mobDataStore.edit { prefs ->
-            val existing = readUserVoicePrefs(prefs[key])
+        dataStore.edit { prefs ->
+            val existing = readUserVoicePrefs(prefs[key], uid)
             val payload = encodeUserVoicePrefs(
                 existing.copy(
                     voiceId = "",
@@ -222,7 +327,7 @@ class UserPreferencesRepository(
     }
 
     override suspend fun saveCustomVoiceProfile(voice: VoiceProfile) {
-        val uid = activeVoiceUidFlow.value ?: return
+        val uid = activeUserUidFlow.value?.takeIf { it.isNotBlank() } ?: return
         val cleanId = voice.voiceId.trim().take(128)
         val cleanName = voice.name.trim().take(80)
         if (cleanId.isEmpty() || cleanName.isEmpty()) return
@@ -238,8 +343,8 @@ class UserPreferencesRepository(
         )
 
         val key = Keys.userVoicePrefsKey(uid)
-        context.mobDataStore.edit { prefs ->
-            val existing = readUserVoicePrefs(prefs[key])
+        dataStore.edit { prefs ->
+            val existing = readUserVoicePrefs(prefs[key], uid)
             val updatedList = listOf(normalized) + existing.customVoices.filterNot { it.voiceId == cleanId }
             val updated = existing.copy(customVoices = updatedList)
             prefs[key] = cryptoManager.encrypt(encodeUserVoicePrefs(updated))
@@ -247,13 +352,13 @@ class UserPreferencesRepository(
     }
 
     override suspend fun removeCustomVoiceProfile(voiceId: String) {
-        val uid = activeVoiceUidFlow.value ?: return
+        val uid = activeUserUidFlow.value?.takeIf { it.isNotBlank() } ?: return
         val cleanId = voiceId.trim()
         if (cleanId.isEmpty()) return
 
         val key = Keys.userVoicePrefsKey(uid)
-        context.mobDataStore.edit { prefs ->
-            val existing = readUserVoicePrefs(prefs[key])
+        dataStore.edit { prefs ->
+            val existing = readUserVoicePrefs(prefs[key], uid)
             val remainingCustom = existing.customVoices.filterNot { it.voiceId == cleanId }
             val clearedSelection = existing.voiceId == cleanId
             val updated = existing.copy(
@@ -267,100 +372,105 @@ class UserPreferencesRepository(
     }
 
     override suspend fun setUserName(name: String) {
+        val acct = activeAccountKeysOrNull() ?: return
         val clean = name.trim().take(40)
-        context.mobDataStore.edit {
-            if (clean.isEmpty()) it.remove(Keys.USER_NAME)
-            else it[Keys.USER_NAME] = cryptoManager.encrypt(clean)
+        dataStore.edit {
+            if (clean.isEmpty()) it.remove(acct.userName)
+            else it[acct.userName] = cryptoManager.encrypt(clean)
         }
     }
 
     override suspend fun setPreferredMode(mode: InteractionMode) {
-        context.mobDataStore.edit { it[Keys.PREFERRED_MODE] = mode.name }
+        editTargetKeys { prefs, keys -> prefs[keys.preferredMode] = mode.name }
     }
 
     override suspend fun setTtsEnabled(enabled: Boolean) {
-        context.mobDataStore.edit { it[Keys.TTS_ENABLED] = enabled }
+        editTargetKeys { prefs, keys -> prefs[keys.ttsEnabled] = enabled }
     }
 
     override suspend fun setSttProvider(provider: SttProviderMode) {
-        context.mobDataStore.edit { it[Keys.STT_PROVIDER] = provider.name }
+        editTargetKeys { prefs, keys -> prefs[keys.sttProvider] = provider.name }
     }
 
     override suspend fun setTtsProvider(provider: TtsProviderMode) {
-        val uid = activeVoiceUidFlow.value
-        context.mobDataStore.edit { prefs ->
-            if (uid.isNullOrBlank()) {
-                prefs[Keys.TTS_PROVIDER] = provider.name
+        val uid = activeUserUidFlow.value?.takeIf { it.isNotBlank() }
+        dataStore.edit { prefs ->
+            if (uid == null) {
+                prefs[Keys.signedOutKeys.ttsProvider] = provider.name
             } else {
-                val key = Keys.userVoicePrefsKey(uid)
-                val existing = readUserVoicePrefs(prefs[key])
+                val acct = Keys.accountKeys(uid)
+                prefs[acct.ttsProvider] = provider.name
+                val voiceKey = Keys.userVoicePrefsKey(uid)
+                val existing = readUserVoicePrefs(prefs[voiceKey], uid)
                 val updated = existing.copy(ttsProvider = provider)
-                prefs[key] = cryptoManager.encrypt(encodeUserVoicePrefs(updated))
+                prefs[voiceKey] = cryptoManager.encrypt(encodeUserVoicePrefs(updated))
             }
         }
     }
 
     override suspend fun setSpeechRate(rate: SpeechRateOption) {
-        context.mobDataStore.edit { it[Keys.SPEECH_RATE] = rate.name }
+        editTargetKeys { prefs, keys -> prefs[keys.speechRate] = rate.name }
     }
 
     override suspend fun setVoiceGatewayUrl(url: String) {
         val clean = url.trim().take(200)
-        context.mobDataStore.edit {
-            if (clean.isEmpty()) it.remove(Keys.VOICE_GATEWAY_URL)
-            else it[Keys.VOICE_GATEWAY_URL] = cryptoManager.encrypt(clean)
+        editTargetKeys { prefs, keys ->
+            if (clean.isEmpty()) prefs.remove(keys.voiceGatewayUrl)
+            else prefs[keys.voiceGatewayUrl] = cryptoManager.encrypt(clean)
         }
     }
 
     override suspend fun setLanguage(language: MobLanguage) {
-        context.mobDataStore.edit { it[Keys.LANGUAGE] = language.name }
+        editTargetKeys { prefs, keys -> prefs[keys.language] = language.name }
     }
 
     override suspend fun setNotificationsEnabled(enabled: Boolean) {
-        context.mobDataStore.edit { it[Keys.NOTIFICATIONS_ENABLED] = enabled }
+        editTargetKeys { prefs, keys -> prefs[keys.notificationsEnabled] = enabled }
     }
 
     override suspend fun setTextScale(scale: TextScaleOption) {
-        context.mobDataStore.edit { it[Keys.TEXT_SCALE] = scale.name }
+        editTargetKeys { prefs, keys -> prefs[keys.textScale] = scale.name }
     }
 
     override suspend fun setHighContrastBorders(enabled: Boolean) {
-        context.mobDataStore.edit { it[Keys.HIGH_CONTRAST_BORDERS] = enabled }
+        editTargetKeys { prefs, keys -> prefs[keys.highContrastBorders] = enabled }
     }
 
     override suspend fun setHapticsEnabled(enabled: Boolean) {
-        context.mobDataStore.edit { it[Keys.HAPTICS_ENABLED] = enabled }
+        editTargetKeys { prefs, keys -> prefs[keys.hapticsEnabled] = enabled }
     }
 
     override suspend fun setSaveHistoryLocally(enabled: Boolean) {
-        context.mobDataStore.edit { it[Keys.SAVE_HISTORY_LOCALLY] = enabled }
+        editTargetKeys { prefs, keys -> prefs[keys.saveHistoryLocally] = enabled }
     }
 
     override suspend fun setCloudAiConsent(enabled: Boolean) {
-        context.mobDataStore.edit { it[Keys.CLOUD_AI_CONSENT] = enabled }
+        editTargetKeys { prefs, keys -> prefs[keys.cloudAiConsent] = enabled }
     }
 
     override suspend fun setCloudVoiceConsent(enabled: Boolean) {
-        context.mobDataStore.edit { it[Keys.CLOUD_VOICE_CONSENT] = enabled }
+        editTargetKeys { prefs, keys -> prefs[keys.cloudVoiceConsent] = enabled }
     }
 
     override suspend fun setGoogleDriveConnection(connected: Boolean, accountEmail: String) {
+        val acct = activeAccountKeysOrNull() ?: return
         val cleanEmail = accountEmail.trim().take(120)
-        context.mobDataStore.edit { prefs ->
-            prefs[Keys.GOOGLE_DRIVE_CONNECTED] = connected
+        dataStore.edit { prefs ->
+            prefs[acct.googleDriveConnected] = connected
             if (!connected || cleanEmail.isEmpty()) {
-                prefs.remove(Keys.GOOGLE_DRIVE_ACCOUNT_EMAIL)
+                prefs.remove(acct.googleDriveAccountEmail)
             } else {
-                prefs[Keys.GOOGLE_DRIVE_ACCOUNT_EMAIL] = cryptoManager.encrypt(cleanEmail)
+                prefs[acct.googleDriveAccountEmail] = cryptoManager.encrypt(cleanEmail)
             }
             if (!connected) {
-                prefs[Keys.AUTO_BACKUP_ENABLED] = false
+                prefs[acct.autoBackupEnabled] = false
             }
         }
     }
 
     override suspend fun setAutoBackupEnabled(enabled: Boolean) {
-        context.mobDataStore.edit { it[Keys.AUTO_BACKUP_ENABLED] = enabled }
+        val acct = activeAccountKeysOrNull() ?: return
+        dataStore.edit { it[acct.autoBackupEnabled] = enabled }
     }
 
     override suspend fun updateBackupStatus(
@@ -368,27 +478,31 @@ class UserPreferencesRepository(
         sizeBytes: Long,
         statusMessage: String
     ) {
-        context.mobDataStore.edit {
-            it[Keys.LAST_BACKUP_TIMESTAMP_MS] = timestampMs
-            it[Keys.LAST_BACKUP_SIZE_BYTES] = sizeBytes
-            it[Keys.LAST_BACKUP_STATUS] = statusMessage.take(160)
+        val acct = activeAccountKeysOrNull() ?: return
+        dataStore.edit {
+            it[acct.lastBackupTimestampMs] = timestampMs
+            it[acct.lastBackupSizeBytes] = sizeBytes
+            it[acct.lastBackupStatus] = statusMessage.take(160)
         }
     }
 
     override suspend fun setHasRecoveryCredential(configured: Boolean) {
-        context.mobDataStore.edit { it[Keys.HAS_RECOVERY_CREDENTIAL] = configured }
+        val acct = activeAccountKeysOrNull() ?: return
+        dataStore.edit { it[acct.hasRecoveryCredential] = configured }
     }
 
     override suspend fun saveWrappedRecoveryBundle(wrappedBundleJson: String) {
-        context.mobDataStore.edit {
-            it[Keys.WRAPPED_RECOVERY_BUNDLE] = cryptoManager.encrypt(wrappedBundleJson)
-            it[Keys.HAS_RECOVERY_CREDENTIAL] = true
+        val acct = activeAccountKeysOrNull() ?: return
+        dataStore.edit {
+            it[acct.wrappedRecoveryBundle] = cryptoManager.encrypt(wrappedBundleJson)
+            it[acct.hasRecoveryCredential] = true
         }
     }
 
     override suspend fun readWrappedRecoveryBundle(): String? {
-        val prefs = context.mobDataStore.data.first()
-        val stored = prefs[Keys.WRAPPED_RECOVERY_BUNDLE] ?: return null
+        val acct = activeAccountKeysOrNull() ?: return null
+        val prefs = dataStore.data.first()
+        val stored = prefs[acct.wrappedRecoveryBundle] ?: return null
         return when (val res = cryptoManager.decrypt(stored)) {
             is DecryptResult.Plaintext -> res.value
             is DecryptResult.PlaintextLegacy -> res.value
@@ -398,38 +512,66 @@ class UserPreferencesRepository(
     }
 
     override suspend fun clearWrappedRecoveryBundle() {
-        context.mobDataStore.edit {
-            it.remove(Keys.WRAPPED_RECOVERY_BUNDLE)
-            it[Keys.HAS_RECOVERY_CREDENTIAL] = false
-            it[Keys.AUTO_BACKUP_ENABLED] = false
+        val acct = activeAccountKeysOrNull() ?: return
+        dataStore.edit {
+            it.remove(acct.wrappedRecoveryBundle)
+            it[acct.hasRecoveryCredential] = false
+            it[acct.autoBackupEnabled] = false
         }
     }
 
     override suspend fun applyRestoredPreferences(restored: UserPreferences) {
-        context.mobDataStore.edit { prefs ->
+        val uid = activeUserUidFlow.value?.takeIf { it.isNotBlank() } ?: return
+        val acct = Keys.accountKeys(uid)
+        val voiceKey = Keys.userVoicePrefsKey(uid)
+        dataStore.edit { prefs ->
             val cleanName = restored.userName.trim().take(40)
-            if (cleanName.isEmpty()) prefs.remove(Keys.USER_NAME)
-            else prefs[Keys.USER_NAME] = cryptoManager.encrypt(cleanName)
+            if (cleanName.isEmpty()) prefs.remove(acct.userName)
+            else prefs[acct.userName] = cryptoManager.encrypt(cleanName)
 
-            prefs[Keys.PREFERRED_MODE] = restored.preferredMode.name
-            prefs[Keys.TTS_ENABLED] = restored.ttsEnabled
-            prefs[Keys.STT_PROVIDER] = restored.sttProvider.name
-            prefs[Keys.TTS_PROVIDER] = restored.ttsProvider.name
-            prefs[Keys.SPEECH_RATE] = restored.speechRate.name
-            prefs[Keys.LANGUAGE] = restored.language.name
-            prefs[Keys.NOTIFICATIONS_ENABLED] = restored.notificationsEnabled
-            prefs[Keys.TEXT_SCALE] = restored.textScale.name
-            prefs[Keys.HIGH_CONTRAST_BORDERS] = restored.highContrastBorders
-            prefs[Keys.HAPTICS_ENABLED] = restored.hapticsEnabled
-            prefs[Keys.SAVE_HISTORY_LOCALLY] = restored.saveHistoryLocally
-            prefs[Keys.CLOUD_AI_CONSENT] = restored.cloudAiConsent
-            prefs[Keys.CLOUD_VOICE_CONSENT] = restored.cloudVoiceConsent
+            prefs[acct.preferredMode] = restored.preferredMode.name
+            prefs[acct.ttsEnabled] = restored.ttsEnabled
+            prefs[acct.sttProvider] = restored.sttProvider.name
+            prefs[acct.ttsProvider] = restored.ttsProvider.name
+            prefs[acct.speechRate] = restored.speechRate.name
+            prefs[acct.language] = restored.language.name
+            prefs[acct.notificationsEnabled] = restored.notificationsEnabled
+            prefs[acct.textScale] = restored.textScale.name
+            prefs[acct.highContrastBorders] = restored.highContrastBorders
+            prefs[acct.hapticsEnabled] = restored.hapticsEnabled
+            prefs[acct.saveHistoryLocally] = restored.saveHistoryLocally
+            prefs[acct.cloudAiConsent] = restored.cloudAiConsent
+            prefs[acct.cloudVoiceConsent] = restored.cloudVoiceConsent
+
+            // Scope restored TTS provider to the active user's encrypted voice profile payload.
+            val existingVoice = readUserVoicePrefs(prefs[voiceKey], uid)
+            val updatedVoice = existingVoice.copy(ttsProvider = restored.ttsProvider)
+            prefs[voiceKey] = cryptoManager.encrypt(encodeUserVoicePrefs(updatedVoice))
             // Deliberately do NOT overwrite voiceGatewayUrl (device-specific endpoint),
             // googleDriveConnected/Email, autoBackupEnabled, or recovery keys from backup.
         }
     }
 
-    private fun readUserVoicePrefs(rawEncrypted: String?): UserVoiceProfilePref {
+    private fun activeAccountKeysOrNull(): ScopedPreferenceKeys? {
+        val uid = activeUserUidFlow.value?.takeIf { it.isNotBlank() } ?: return null
+        return Keys.accountKeys(uid)
+    }
+
+    private suspend fun editTargetKeys(
+        block: (MutablePreferences, ScopedPreferenceKeys) -> Unit
+    ) {
+        val uid = activeUserUidFlow.value?.takeIf { it.isNotBlank() }
+        val keys = if (uid == null) Keys.signedOutKeys else Keys.accountKeys(uid)
+        dataStore.edit { prefs ->
+            block(prefs, keys)
+        }
+    }
+
+    private fun readUserVoicePrefs(
+        rawEncrypted: String?,
+        expectedUid: String
+    ): UserVoiceProfilePref {
+        if (expectedUid.isBlank()) return UserVoiceProfilePref()
         val json = decryptOptionalPref(rawEncrypted)
         if (json.isBlank()) return UserVoiceProfilePref()
         val parsed = runCatching { PureJsonCodec.parse(json) }.getOrNull() as? Map<*, *>
@@ -442,7 +584,10 @@ class UserPreferencesRepository(
             val obj = item as? Map<*, *> ?: return@mapNotNull null
             val cId = (obj["voiceId"] as? String)?.trim().orEmpty()
             val cName = (obj["name"] as? String)?.trim().orEmpty()
-            if (cId.isEmpty() || cName.isEmpty()) return@mapNotNull null
+            val cOwner = (obj["ownerUid"] as? String)?.trim().orEmpty()
+            if (cId.isEmpty() || cName.isEmpty() || cOwner.isEmpty() || cOwner != expectedUid) {
+                return@mapNotNull null
+            }
             VoiceProfile(
                 voiceId = cId,
                 name = cName,
@@ -450,7 +595,7 @@ class UserPreferencesRepository(
                 description = (obj["description"] as? String)?.trim().orEmpty(),
                 previewUrl = (obj["previewUrl"] as? String)?.trim().orEmpty(),
                 isCustom = true,
-                ownerUid = (obj["ownerUid"] as? String)?.trim().orEmpty()
+                ownerUid = cOwner
             )
         }.orEmpty()
         return UserVoiceProfilePref(
@@ -522,5 +667,9 @@ class UserPreferencesRepository(
             DecryptResult.KeyInvalidated,
             DecryptResult.TagMismatchOrCorrupted -> ""
         }
+    }
+
+    private companion object {
+        fun normalizeUid(uid: String?): String? = uid?.trim()?.takeIf { it.isNotEmpty() }
     }
 }

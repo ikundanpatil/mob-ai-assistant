@@ -259,7 +259,7 @@ class BackupCryptoAndDriveTest {
     fun `BackupRepository blocks backup without credential or quota, handles 401 refresh, restores merge or replace with rollback, and disconnects cleanly`() = runBlocking {
         val dao = BackupTestDao()
         val cryptoMgr = LocalCryptoManager.createInMemoryForTesting()
-        val repo = ConversationRepository(dao, cryptoMgr)
+        val repo = ConversationRepository(dao, cryptoMgr, initialOwnerUid = "uid-test")
         val prefs = FakePreferencesStore()
         val auth = FakeDriveAuthProvider()
         val driveApi = FakeDriveBackupApi()
@@ -271,7 +271,8 @@ class BackupCryptoAndDriveTest {
             authProvider = auth,
             driveApi = driveApi,
             scheduler = scheduler,
-            currentTimeMillisProvider = { 1_750_000_000_000L }
+            currentTimeMillisProvider = { 1_750_000_000_000L },
+            initialOwnerUid = "uid-test"
         )
 
         // 1. Blocked when Drive disconnected or passphrase missing
@@ -307,28 +308,36 @@ class BackupCryptoAndDriveTest {
         val preview = backupRepo.prepareRestore(backupEntry).getOrThrow()
         assertEquals(0, preview.conflictingConversationCount)
         assertTrue(backupRepo.confirmRestore(RestoreConflictMode.MERGE_KEEP_LOCAL).isSuccess)
-        val mergedTitles = dao.getAllConversationsOnce().map { cryptoMgr.decryptStrict(it.title) }.toSet()
+        val mergedTitles = dao.getAllConversationsOnce("uid-test").map { cryptoMgr.decryptStrict(it.title) }.toSet()
         assertEquals(setOf("Morning Walk", "New Local Chat"), mergedTitles)
 
         // 5. Conflict count detection + MERGE_KEEP_LOCAL leaves edited local version intact
-        dao.upsertConversation(ConversationEntity(c1, cryptoMgr.encrypt("Edited Local Morning Walk"), 10L, 99L))
+        dao.upsertConversation(
+            ConversationEntity(
+                id = c1,
+                title = cryptoMgr.encrypt("Edited Local Morning Walk"),
+                createdAt = 10L,
+                updatedAt = 99L,
+                ownerUid = "uid-test"
+            )
+        )
         val previewWithConflict = backupRepo.prepareRestore(backupEntry).getOrThrow()
         assertEquals(1, previewWithConflict.conflictingConversationCount)
         assertTrue(backupRepo.confirmRestore(RestoreConflictMode.MERGE_KEEP_LOCAL).isSuccess)
-        val afterMergeTitle = cryptoMgr.decryptStrict(dao.getAllConversationsOnce().first { it.id == c1 }.title)
+        val afterMergeTitle = cryptoMgr.decryptStrict(dao.getAllConversationsOnce("uid-test").first { it.id == c1 }.title)
         assertEquals("Edited Local Morning Walk", afterMergeTitle)
 
         // 6. Simulated DB write failure during restore triggers rollback leaving local rows intact
-        val preFailureConvs = dao.getAllConversationsOnce().size
+        val preFailureConvs = dao.getAllConversationsOnce("uid-test").size
         backupRepo.prepareRestore(backupEntry).getOrThrow()
         dao.failNextReplace = true
         assertTrue(backupRepo.confirmRestore(RestoreConflictMode.REPLACE_ALL).isFailure)
-        assertEquals(preFailureConvs, dao.getAllConversationsOnce().size)
+        assertEquals(preFailureConvs, dao.getAllConversationsOnce("uid-test").size)
 
         // 7. Successful REPLACE_ALL replaces local state with backup snapshot
         backupRepo.prepareRestore(backupEntry).getOrThrow()
         assertTrue(backupRepo.confirmRestore(RestoreConflictMode.REPLACE_ALL).isSuccess)
-        assertEquals(listOf("Morning Walk"), dao.getAllConversationsOnce().map { cryptoMgr.decryptStrict(it.title) })
+        assertEquals(listOf("Morning Walk"), dao.getAllConversationsOnce("uid-test").map { cryptoMgr.decryptStrict(it.title) })
 
         // 8. Auto-backup schedule + disconnect deleting cloud backups preserves local DB
         assertTrue(backupRepo.setAutoBackupEnabled(true).isSuccess)
@@ -338,7 +347,7 @@ class BackupCryptoAndDriveTest {
         assertTrue(driveApi.storedBackups.isEmpty())
         assertEquals(1, auth.revokeCalls)
         assertEquals(1, scheduler.cancelCalls)
-        assertEquals("Local DB must stay intact after cloud disconnect", 1, dao.getAllConversationsOnce().size)
+        assertEquals("Local DB must stay intact after cloud disconnect", 1, dao.getAllConversationsOnce("uid-test").size)
     }
 
     private fun buildDriveClient(handler: (okhttp3.Request) -> Response): GoogleDriveBackupClient {
@@ -436,7 +445,7 @@ class BackupCryptoAndDriveTest {
     private class RecordingScheduler : BackupScheduler {
         var scheduleCalls = 0
         var cancelCalls = 0
-        override fun scheduleDailyBackup() { scheduleCalls++ }
+        override fun scheduleDailyBackup(ownerUid: String) { scheduleCalls++ }
         override fun cancelScheduledBackup() { cancelCalls++ }
     }
 
@@ -445,24 +454,45 @@ class BackupCryptoAndDriveTest {
         private val messages = MutableStateFlow<List<MessageEntity>>(emptyList())
         var failNextReplace = false
 
-        override fun observeConversationsWithPreview(): Flow<List<ConversationWithPreviewRow>> =
+        override fun observeConversationsWithPreview(ownerUid: String): Flow<List<ConversationWithPreviewRow>> =
             conversations.map { list ->
-                list.map { c ->
-                    ConversationWithPreviewRow(c.id, c.title, c.createdAt, c.updatedAt, null)
-                }
+                list.filter { ownerUid.isNotBlank() && it.ownerUid == ownerUid }
+                    .map { c ->
+                        ConversationWithPreviewRow(c.id, c.title, c.createdAt, c.updatedAt, null, c.ownerUid)
+                    }
             }
 
-        override fun searchConversationsWithPreview(query: String): Flow<List<ConversationWithPreviewRow>> =
-            observeConversationsWithPreview()
+        override fun searchConversationsWithPreview(ownerUid: String, query: String): Flow<List<ConversationWithPreviewRow>> =
+            observeConversationsWithPreview(ownerUid)
 
-        override fun observeMessages(conversationId: String): Flow<List<MessageEntity>> =
-            messages.map { list -> list.filter { it.conversationId == conversationId } }
+        override fun observeMessages(ownerUid: String, conversationId: String): Flow<List<MessageEntity>> =
+            messages.map { list ->
+                list.filter { ownerUid.isNotBlank() && it.ownerUid == ownerUid && it.conversationId == conversationId }
+            }
 
-        override fun observeAllMessages(): Flow<List<MessageEntity>> = messages
-        override suspend fun getAllConversationsOnce(): List<ConversationEntity> = conversations.value
-        override suspend fun getAllMessagesOnce(): List<MessageEntity> = messages.value
-        override suspend fun getMessagesOnce(conversationId: String): List<MessageEntity> =
-            messages.value.filter { it.conversationId == conversationId }
+        override fun observeAllMessages(ownerUid: String): Flow<List<MessageEntity>> =
+            messages.map { list -> list.filter { ownerUid.isNotBlank() && it.ownerUid == ownerUid } }
+
+        override suspend fun getAllConversationsOnce(ownerUid: String): List<ConversationEntity> =
+            if (ownerUid.isBlank()) emptyList() else conversations.value.filter { it.ownerUid == ownerUid }
+
+        override suspend fun getConversationForOwnerOnce(ownerUid: String, conversationId: String): ConversationEntity? =
+            if (ownerUid.isBlank()) null else conversations.value.firstOrNull { it.id == conversationId && it.ownerUid == ownerUid }
+
+        override suspend fun getConversationOwner(conversationId: String): String? =
+            conversations.value.firstOrNull { it.id == conversationId }?.ownerUid
+
+        override suspend fun getMessageOwner(messageId: String): String? =
+            messages.value.firstOrNull { it.id == messageId }?.ownerUid
+
+        override suspend fun getAllMessagesOnce(ownerUid: String): List<MessageEntity> =
+            if (ownerUid.isBlank()) emptyList() else messages.value.filter { it.ownerUid == ownerUid }
+
+        override suspend fun getMessagesOnce(ownerUid: String, conversationId: String): List<MessageEntity> =
+            if (ownerUid.isBlank()) emptyList() else messages.value.filter { it.ownerUid == ownerUid && it.conversationId == conversationId }
+
+        override suspend fun getAllConversationsForEncryptionMigrationOnce(): List<ConversationEntity> = conversations.value
+        override suspend fun getAllMessagesForEncryptionMigrationOnce(): List<MessageEntity> = messages.value
 
         override suspend fun upsertConversation(conversation: ConversationEntity) {
             conversations.value = conversations.value.filterNot { it.id == conversation.id } + conversation
@@ -480,46 +510,58 @@ class BackupCryptoAndDriveTest {
             messages.forEach { insertMessage(it) }
         }
 
-        override suspend fun updateConversationMeta(id: String, title: String, updatedAt: Long) {
-            conversations.value = conversations.value.map { if (it.id == id) it.copy(title = title, updatedAt = updatedAt) else it }
+        override suspend fun updateConversationMeta(ownerUid: String, id: String, title: String, updatedAt: Long) {
+            if (ownerUid.isBlank()) return
+            conversations.value = conversations.value.map {
+                if (it.id == id && it.ownerUid == ownerUid) it.copy(title = title, updatedAt = updatedAt) else it
+            }
         }
 
-        override suspend fun touchConversation(id: String, updatedAt: Long) {
-            conversations.value = conversations.value.map { if (it.id == id) it.copy(updatedAt = updatedAt) else it }
+        override suspend fun touchConversation(ownerUid: String, id: String, updatedAt: Long) {
+            if (ownerUid.isBlank()) return
+            conversations.value = conversations.value.map {
+                if (it.id == id && it.ownerUid == ownerUid) it.copy(updatedAt = updatedAt) else it
+            }
         }
 
-        override suspend fun deleteMessagesForConversation(id: String) {
-            messages.value = messages.value.filterNot { it.conversationId == id }
+        override suspend fun deleteMessagesForConversation(ownerUid: String, id: String) {
+            if (ownerUid.isBlank()) return
+            messages.value = messages.value.filterNot { it.conversationId == id && it.ownerUid == ownerUid }
         }
 
-        override suspend fun deleteConversationRowById(id: String) {
-            conversations.value = conversations.value.filterNot { it.id == id }
+        override suspend fun deleteConversationRowById(ownerUid: String, id: String) {
+            if (ownerUid.isBlank()) return
+            conversations.value = conversations.value.filterNot { it.id == id && it.ownerUid == ownerUid }
         }
 
-        override suspend fun deleteConversationById(id: String) {
-            deleteMessagesForConversation(id)
-            deleteConversationRowById(id)
+        override suspend fun deleteConversationById(ownerUid: String, id: String) {
+            deleteMessagesForConversation(ownerUid, id)
+            deleteConversationRowById(ownerUid, id)
         }
 
-        override suspend fun deleteAllMessages() {
-            messages.value = emptyList()
+        override suspend fun deleteAllMessagesForOwner(ownerUid: String) {
+            if (ownerUid.isBlank()) return
+            messages.value = messages.value.filterNot { it.ownerUid == ownerUid }
         }
 
-        override suspend fun deleteAllConversations() {
-            conversations.value = emptyList()
+        override suspend fun deleteAllConversationsForOwner(ownerUid: String) {
+            if (ownerUid.isBlank()) return
+            conversations.value = conversations.value.filterNot { it.ownerUid == ownerUid }
         }
 
-        override suspend fun clearAllHistory() {
-            deleteAllMessages()
-            deleteAllConversations()
+        override suspend fun clearAllHistory(ownerUid: String) {
+            deleteAllMessagesForOwner(ownerUid)
+            deleteAllConversationsForOwner(ownerUid)
         }
 
-        override suspend fun replaceAllConversationsAndMessages(
+        override suspend fun replaceAllConversationsAndMessagesForOwner(
+            ownerUid: String,
             conversations: List<ConversationEntity>,
             messages: List<MessageEntity>
         ) {
-            deleteAllMessages()
-            deleteAllConversations()
+            if (ownerUid.isBlank()) return
+            deleteAllMessagesForOwner(ownerUid)
+            deleteAllConversationsForOwner(ownerUid)
             if (failNextReplace) {
                 failNextReplace = false
                 throw IllegalStateException("Simulated disk write failure")

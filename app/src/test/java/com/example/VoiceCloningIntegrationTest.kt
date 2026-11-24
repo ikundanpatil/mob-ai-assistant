@@ -517,26 +517,38 @@ class VoiceCloningIntegrationTest {
     }
 
     private class NoOpDao : ConversationDao {
-        override fun observeConversationsWithPreview(): Flow<List<ConversationWithPreviewRow>> = flowOf(emptyList())
-        override fun searchConversationsWithPreview(query: String): Flow<List<ConversationWithPreviewRow>> = flowOf(emptyList())
-        override fun observeMessages(conversationId: String): Flow<List<MessageEntity>> = flowOf(emptyList())
-        override fun observeAllMessages(): Flow<List<MessageEntity>> = flowOf(emptyList())
-        override suspend fun getAllConversationsOnce(): List<ConversationEntity> = emptyList()
-        override suspend fun getAllMessagesOnce(): List<MessageEntity> = emptyList()
-        override suspend fun getMessagesOnce(conversationId: String): List<MessageEntity> = emptyList()
+        override fun observeConversationsWithPreview(ownerUid: String): Flow<List<ConversationWithPreviewRow>> = flowOf(emptyList())
+        override fun searchConversationsWithPreview(ownerUid: String, query: String): Flow<List<ConversationWithPreviewRow>> = flowOf(emptyList())
+        override fun observeMessages(ownerUid: String, conversationId: String): Flow<List<MessageEntity>> = flowOf(emptyList())
+        override fun observeAllMessages(ownerUid: String): Flow<List<MessageEntity>> = flowOf(emptyList())
+        override suspend fun getAllConversationsOnce(ownerUid: String): List<ConversationEntity> = emptyList()
+        override suspend fun getConversationForOwnerOnce(ownerUid: String, conversationId: String): ConversationEntity? = null
+        override suspend fun getConversationOwner(conversationId: String): String? = null
+        override suspend fun getMessageOwner(messageId: String): String? = null
+        override suspend fun getAllMessagesOnce(ownerUid: String): List<MessageEntity> = emptyList()
+        override suspend fun getMessagesOnce(ownerUid: String, conversationId: String): List<MessageEntity> = emptyList()
+        override suspend fun getAllConversationsForEncryptionMigrationOnce(): List<ConversationEntity> = emptyList()
+        override suspend fun getAllMessagesForEncryptionMigrationOnce(): List<MessageEntity> = emptyList()
         override suspend fun upsertConversation(conversation: ConversationEntity) = Unit
         override suspend fun upsertConversations(conversations: List<ConversationEntity>) = Unit
         override suspend fun insertMessage(message: MessageEntity) = Unit
         override suspend fun insertMessages(messages: List<MessageEntity>) = Unit
-        override suspend fun updateConversationMeta(id: String, title: String, updatedAt: Long) = Unit
-        override suspend fun touchConversation(id: String, updatedAt: Long) = Unit
-        override suspend fun deleteMessagesForConversation(id: String) = Unit
-        override suspend fun deleteConversationRowById(id: String) = Unit
-        override suspend fun deleteConversationById(id: String) = Unit
-        override suspend fun deleteAllMessages() = Unit
-        override suspend fun deleteAllConversations() = Unit
-        override suspend fun clearAllHistory() = Unit
-        override suspend fun replaceAllConversationsAndMessages(conversations: List<ConversationEntity>, messages: List<MessageEntity>) = Unit
-        override suspend fun upsertConversationsAndMessages(conversations: List<ConversationEntity>, messages: List<MessageEntity>) = Unit
+        override suspend fun updateConversationMeta(ownerUid: String, id: String, title: String, updatedAt: Long) = Unit
+        override suspend fun touchConversation(ownerUid: String, id: String, updatedAt: Long) = Unit
+        override suspend fun deleteMessagesForConversation(ownerUid: String, id: String) = Unit
+        override suspend fun deleteConversationRowById(ownerUid: String, id: String) = Unit
+        override suspend fun deleteConversationById(ownerUid: String, id: String) = Unit
+        override suspend fun deleteAllMessagesForOwner(ownerUid: String) = Unit
+        override suspend fun deleteAllConversationsForOwner(ownerUid: String) = Unit
+        override suspend fun clearAllHistory(ownerUid: String) = Unit
+        override suspend fun replaceAllConversationsAndMessagesForOwner(
+            ownerUid: String,
+            conversations: List<ConversationEntity>,
+            messages: List<MessageEntity>
+        ) = Unit
+        override suspend fun upsertConversationsAndMessages(
+            conversations: List<ConversationEntity>,
+            messages: List<MessageEntity>
+        ) = Unit
     }
 }

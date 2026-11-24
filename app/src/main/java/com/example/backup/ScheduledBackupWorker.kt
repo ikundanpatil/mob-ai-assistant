@@ -8,9 +8,14 @@ import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import androidx.work.workDataOf
 import com.example.data.local.MobDatabase
 import com.example.data.repository.ConversationRepository
+import com.example.data.repository.PreferencesStore
 import com.example.data.repository.UserPreferencesRepository
+import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
+import com.google.firebase.auth.auth
 import kotlinx.coroutines.flow.first
 import java.util.concurrent.TimeUnit
 
@@ -20,32 +25,91 @@ class ScheduledBackupWorker(
 ) : CoroutineWorker(appContext, workerParams) {
 
     override suspend fun doWork(): Result {
+        val expectedOwnerUid = inputData.getString(KEY_OWNER_UID)
         val db = MobDatabase.getInstance(applicationContext)
         val conversationRepo = ConversationRepository(db.conversationDao())
         val prefsRepo = UserPreferencesRepository(applicationContext)
 
-        val prefs = prefsRepo.preferencesFlow.first()
-        if (!prefs.autoBackupEnabled || !prefs.googleDriveConnected || !prefs.hasRecoveryCredential) {
-            return Result.success()
-        }
-
-        val repo = BackupRepository(
-            conversationRepository = conversationRepo,
-            preferencesStore = prefsRepo,
+        return executeScheduledBackupWork(
+            expectedOwnerUid = expectedOwnerUid,
+            activeUidProvider = { resolveFirebaseActiveUid(applicationContext) },
+            conversationRepo = conversationRepo,
+            prefsStore = prefsRepo,
             authProvider = GoogleDriveAuthManager(applicationContext),
             driveApi = GoogleDriveBackupClient(),
-            scheduler = WorkManagerBackupScheduler(applicationContext)
+            scheduler = WorkManagerBackupScheduler(applicationContext),
+            runAttemptCount = runAttemptCount
         )
-        return if (repo.performScheduledBackup()) {
-            Result.success()
+    }
+
+    companion object {
+        const val KEY_OWNER_UID = "owner_uid"
+    }
+}
+
+internal fun resolveFirebaseActiveUid(context: Context): String? {
+    return runCatching {
+        if (FirebaseApp.getApps(context.applicationContext).isEmpty()) {
+            null
         } else {
-            val latest = prefsRepo.preferencesFlow.first()
+            Firebase.auth.currentUser?.uid?.trim()?.takeIf { it.isNotEmpty() }
+        }
+    }.getOrNull()
+}
+
+internal suspend fun executeScheduledBackupWork(
+    expectedOwnerUid: String?,
+    activeUidProvider: () -> String?,
+    conversationRepo: ConversationRepository,
+    prefsStore: PreferencesStore,
+    authProvider: DriveAuthProvider,
+    driveApi: DriveBackupApi,
+    scheduler: BackupScheduler?,
+    runAttemptCount: Int = 0
+): androidx.work.ListenableWorker.Result {
+    val cleanExpectedUid = expectedOwnerUid?.trim()?.takeIf { it.isNotEmpty() }
+    val currentUid = activeUidProvider()?.trim()?.takeIf { it.isNotEmpty() }
+
+    // Never run while signed out, without an explicit owner, or under a different signed-in account.
+    if (cleanExpectedUid == null || currentUid == null || cleanExpectedUid != currentUid) {
+        return androidx.work.ListenableWorker.Result.success()
+    }
+
+    conversationRepo.setActiveOwner(currentUid)
+    prefsStore.setActiveUser(currentUid)
+
+    val prefs = prefsStore.preferencesFlow.first()
+    if (!prefs.autoBackupEnabled || !prefs.googleDriveConnected || !prefs.hasRecoveryCredential) {
+        return androidx.work.ListenableWorker.Result.success()
+    }
+
+    val repo = BackupRepository(
+        conversationRepository = conversationRepo,
+        preferencesStore = prefsStore,
+        authProvider = authProvider,
+        driveApi = driveApi,
+        scheduler = scheduler,
+        initialOwnerUid = currentUid
+    )
+
+    // Re-verify active user hasn't changed right before performing network/storage backup.
+    if (activeUidProvider()?.trim() != currentUid) {
+        return androidx.work.ListenableWorker.Result.success()
+    }
+
+    return if (repo.performScheduledBackup()) {
+        androidx.work.ListenableWorker.Result.success()
+    } else {
+        if (activeUidProvider()?.trim() != currentUid) {
+            androidx.work.ListenableWorker.Result.success()
+        } else {
+            val latest = prefsStore.preferencesFlow.first()
             if (!latest.autoBackupEnabled || !latest.googleDriveConnected) {
-                Result.success()
+                androidx.work.ListenableWorker.Result.success()
             } else if (runAttemptCount < 3) {
-                Result.retry()
+                androidx.work.ListenableWorker.Result.retry()
             } else {
-                Result.failure()
+                androidx.work.ListenableWorker.Result.failure()
             }
         }
     }
@@ -57,7 +121,12 @@ class WorkManagerBackupScheduler(
 
     private val appContext = context.applicationContext
 
-    override fun scheduleDailyBackup() {
+    override fun scheduleDailyBackup(ownerUid: String) {
+        val cleanUid = ownerUid.trim()
+        if (cleanUid.isEmpty()) {
+            cancelScheduledBackup()
+            return
+        }
         val constraints = Constraints.Builder()
             .setRequiredNetworkType(NetworkType.CONNECTED)
             .setRequiresBatteryNotLow(true)
@@ -65,11 +134,12 @@ class WorkManagerBackupScheduler(
 
         val request = PeriodicWorkRequestBuilder<ScheduledBackupWorker>(24, TimeUnit.HOURS)
             .setConstraints(constraints)
+            .setInputData(workDataOf(ScheduledBackupWorker.KEY_OWNER_UID to cleanUid))
             .build()
 
         WorkManager.getInstance(appContext).enqueueUniquePeriodicWork(
             UNIQUE_WORK_NAME,
-            ExistingPeriodicWorkPolicy.KEEP,
+            ExistingPeriodicWorkPolicy.UPDATE,
             request
         )
     }

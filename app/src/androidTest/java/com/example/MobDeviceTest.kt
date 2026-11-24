@@ -75,13 +75,13 @@ class MobDeviceTest {
             .allowMainThreadQueries()
             .build()
         try {
-            val repo = ConversationRepository(db.conversationDao())
+            val repo = ConversationRepository(db.conversationDao(), initialOwnerUid = "uid-device-test")
             val now = System.currentTimeMillis()
             db.conversationDao().upsertConversation(
-                ConversationEntity("conv_1", "Book Cab", now, now)
+                ConversationEntity("conv_1", "Book Cab", now, now, ownerUid = "uid-device-test")
             )
             db.conversationDao().insertMessage(
-                MessageEntity("m1", "conv_1", "USER", "Help me book a cab", "CONVERSATION", null, null, null, now)
+                MessageEntity("m1", "conv_1", "USER", "Help me book a cab", "CONVERSATION", null, null, null, now, ownerUid = "uid-device-test")
             )
 
             val searched = repo.observeConversations("cab").first()

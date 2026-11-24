@@ -13,7 +13,7 @@ import kotlinx.coroutines.flow.first
 import java.util.UUID
 
 interface BackupScheduler {
-    fun scheduleDailyBackup()
+    fun scheduleDailyBackup(ownerUid: String = "")
     fun cancelScheduledBackup()
 }
 
@@ -25,6 +25,8 @@ interface DriveBackupCoordinator {
     val pendingRestorePreview: StateFlow<RestorePreview?>
     val entryNeedingPassphrase: StateFlow<DriveBackupEntry?>
 
+    fun onActiveUserChanged(uid: String?) {}
+    suspend fun syncScheduledBackupForActiveUser() {}
     suspend fun refreshLocalEstimate()
     suspend fun connectGoogleDrive(): DriveAuthOutcome
     suspend fun handleAuthIntentResult(data: Intent?): DriveAuthOutcome
@@ -49,8 +51,12 @@ class BackupRepository(
     private val backupCrypto: BackupCrypto = BackupCrypto(),
     private val scheduler: BackupScheduler? = null,
     private val currentTimeMillisProvider: () -> Long = { System.currentTimeMillis() },
-    private val appVersionNameProvider: () -> String = { BuildConfig.VERSION_NAME }
+    private val appVersionNameProvider: () -> String = { BuildConfig.VERSION_NAME },
+    initialOwnerUid: String? = null
 ) : DriveBackupCoordinator {
+
+    @Volatile
+    private var activeOwnerUid: String? = normalizeUid(initialOwnerUid)
 
     private val _operationState = MutableStateFlow<BackupOperationState>(BackupOperationState.Idle)
     override val operationState: StateFlow<BackupOperationState> = _operationState.asStateFlow()
@@ -70,9 +76,47 @@ class BackupRepository(
     private val _entryNeedingPassphrase = MutableStateFlow<DriveBackupEntry?>(null)
     override val entryNeedingPassphrase: StateFlow<DriveBackupEntry?> = _entryNeedingPassphrase.asStateFlow()
 
+    override fun onActiveUserChanged(uid: String?) {
+        val normalized = normalizeUid(uid)
+        val changed = normalized != activeOwnerUid
+        activeOwnerUid = normalized
+        if (changed || normalized == null) {
+            _storageQuota.value = null
+            _driveBackups.value = emptyList()
+            _pendingRestorePreview.value = null
+            _entryNeedingPassphrase.value = null
+            _estimatedBackupBytes.value = 0L
+            _operationState.value = BackupOperationState.Idle
+            scheduler?.cancelScheduledBackup()
+        }
+    }
+
+    override suspend fun syncScheduledBackupForActiveUser() {
+        val uid = currentVerifiedUid()
+        if (uid == null) {
+            scheduler?.cancelScheduledBackup()
+            return
+        }
+        val prefs = preferencesStore.preferencesFlow.first()
+        if (activeOwnerUid != uid) return
+        if (prefs.autoBackupEnabled && prefs.googleDriveConnected && prefs.hasRecoveryCredential) {
+            scheduler?.scheduleDailyBackup(uid)
+        } else {
+            scheduler?.cancelScheduledBackup()
+        }
+    }
+
     override suspend fun refreshLocalEstimate() {
+        val uid = currentVerifiedUid()
+        if (uid == null) {
+            _estimatedBackupBytes.value = 0L
+            return
+        }
         runCatching {
             val prefs = preferencesStore.preferencesFlow.first()
+            if (activeOwnerUid != uid || conversationRepository.currentActiveOwner() != uid) {
+                return
+            }
             val snapshot = conversationRepository.exportDecryptedSnapshot()
             val payload = MobBackupPayloadV1(
                 backupId = UUID.randomUUID().toString(),
@@ -86,16 +130,27 @@ class BackupRepository(
             // Base64 expansion (~4/3) + envelope JSON headers (~750 bytes)
             ((rawBytes * 4L) / 3L) + 800L
         }.onSuccess { bytes ->
-            _estimatedBackupBytes.value = bytes
+            if (activeOwnerUid == uid) {
+                _estimatedBackupBytes.value = bytes
+            }
         }
     }
 
     override suspend fun connectGoogleDrive(): DriveAuthOutcome {
+        val uid = activeOwnerUid
+        if (uid.isNullOrBlank()) {
+            val msg = "Sign in with Google before connecting Google Drive backups."
+            _operationState.value = BackupOperationState.Error(msg)
+            return DriveAuthOutcome.Error(msg)
+        }
         _operationState.value = BackupOperationState.InProgress("Connecting to Google Drive…")
         val outcome = authProvider.authorize()
+        if (activeOwnerUid != uid) {
+            return DriveAuthOutcome.Cancelled
+        }
         when (outcome) {
             is DriveAuthOutcome.Authorized -> {
-                finalizeConnectedSession(outcome.accessToken)
+                finalizeConnectedSession(uid, outcome.accessToken)
             }
             is DriveAuthOutcome.NeedsUserConsent -> {
                 _operationState.value = BackupOperationState.Idle
@@ -111,11 +166,20 @@ class BackupRepository(
     }
 
     override suspend fun handleAuthIntentResult(data: Intent?): DriveAuthOutcome {
+        val uid = activeOwnerUid
+        if (uid.isNullOrBlank()) {
+            val msg = "Sign in with Google before connecting Google Drive backups."
+            _operationState.value = BackupOperationState.Error(msg)
+            return DriveAuthOutcome.Error(msg)
+        }
         _operationState.value = BackupOperationState.InProgress("Finishing Google Drive setup…")
         val outcome = authProvider.parseAuthorizationIntentResult(data)
+        if (activeOwnerUid != uid) {
+            return DriveAuthOutcome.Cancelled
+        }
         when (outcome) {
             is DriveAuthOutcome.Authorized -> {
-                finalizeConnectedSession(outcome.accessToken)
+                finalizeConnectedSession(uid, outcome.accessToken)
             }
             DriveAuthOutcome.Cancelled -> {
                 _operationState.value = BackupOperationState.Error("Google Drive permission was not granted.")
@@ -130,8 +194,9 @@ class BackupRepository(
         return outcome
     }
 
-    private suspend fun finalizeConnectedSession(accessToken: String) {
+    private suspend fun finalizeConnectedSession(expectedUid: String, accessToken: String) {
         val quotaRes = driveApi.fetchStorageQuota(accessToken)
+        if (activeOwnerUid != expectedUid) return
         val email = (quotaRes as? DriveApiResult.Success)?.value?.accountEmail.orEmpty()
         if (quotaRes is DriveApiResult.Success) {
             _storageQuota.value = quotaRes.value
@@ -139,35 +204,63 @@ class BackupRepository(
         preferencesStore.setGoogleDriveConnection(connected = true, accountEmail = email)
 
         when (val listRes = driveApi.listBackups(accessToken)) {
-            is DriveApiResult.Success -> _driveBackups.value = listRes.value
+            is DriveApiResult.Success -> {
+                if (activeOwnerUid != expectedUid) return
+                _driveBackups.value = listRes.value
+            }
             else -> Unit
         }
         refreshLocalEstimate()
-        _operationState.value = BackupOperationState.Success("Google Drive connected for encrypted app backups.")
+        if (activeOwnerUid == expectedUid) {
+            _operationState.value = BackupOperationState.Success("Google Drive connected for encrypted app backups.")
+        }
     }
 
     override suspend fun setRecoveryPassphrase(passphrase: String): Result<Unit> {
+        val uid = activeOwnerUid
+        if (uid.isNullOrBlank()) {
+            val msg = "Sign in with Google before setting a recovery passphrase."
+            _operationState.value = BackupOperationState.Error(msg)
+            return Result.failure(IllegalStateException(msg))
+        }
         return try {
             val bundle = backupCrypto.createRecoveryBundle(passphrase)
             val json = PureJsonCodec.serializeLocalRecoveryBundle(bundle)
+            if (activeOwnerUid != uid) {
+                return Result.failure(IllegalStateException("Account changed before recovery passphrase was saved."))
+            }
             preferencesStore.saveWrappedRecoveryBundle(json)
             val prefs = preferencesStore.preferencesFlow.first()
-            if (prefs.googleDriveConnected && prefs.autoBackupEnabled) {
-                scheduler?.scheduleDailyBackup()
+            if (activeOwnerUid == uid && prefs.googleDriveConnected && prefs.autoBackupEnabled) {
+                scheduler?.scheduleDailyBackup(uid)
             }
-            _operationState.value = BackupOperationState.Success(
-                "Encrypted recovery passphrase saved. Keys remain on your device."
-            )
+            if (activeOwnerUid == uid) {
+                _operationState.value = BackupOperationState.Success(
+                    "Encrypted recovery passphrase saved. Keys remain on your device."
+                )
+            }
             Result.success(Unit)
         } catch (e: Exception) {
-            val msg = e.localizedMessage ?: "Could not save recovery passphrase."
-            _operationState.value = BackupOperationState.Error(msg)
+            if (activeOwnerUid == uid) {
+                val msg = e.localizedMessage ?: "Could not save recovery passphrase."
+                _operationState.value = BackupOperationState.Error(msg)
+            }
             Result.failure(e)
         }
     }
 
     override suspend fun refreshQuotaAndBackups(): Result<Unit> {
+        val uid = activeOwnerUid
+        if (uid.isNullOrBlank()) {
+            _storageQuota.value = null
+            _driveBackups.value = emptyList()
+            _estimatedBackupBytes.value = 0L
+            return Result.success(Unit)
+        }
         val prefs = preferencesStore.preferencesFlow.first()
+        if (activeOwnerUid != uid) {
+            return Result.failure(IllegalStateException("Active account changed during refresh."))
+        }
         if (!prefs.googleDriveConnected) {
             _storageQuota.value = null
             _driveBackups.value = emptyList()
@@ -178,7 +271,13 @@ class BackupRepository(
         refreshLocalEstimate()
 
         val quotaRes = executeWithSilentRefresh { token -> driveApi.fetchStorageQuota(token) }
+        if (activeOwnerUid != uid) {
+            return Result.failure(IllegalStateException("Active account changed during refresh."))
+        }
         val listRes = executeWithSilentRefresh { token -> driveApi.listBackups(token) }
+        if (activeOwnerUid != uid) {
+            return Result.failure(IllegalStateException("Active account changed during refresh."))
+        }
 
         return when {
             quotaRes is DriveApiResult.Success && listRes is DriveApiResult.Success -> {
@@ -214,26 +313,42 @@ class BackupRepository(
     }
 
     override suspend fun performManualBackup(): Result<DriveBackupEntry> {
+        val uid = currentVerifiedUid()
+        if (uid == null) {
+            val msg = "Sign in with Google before backing up conversations."
+            _operationState.value = BackupOperationState.Error(msg)
+            return Result.failure(IllegalStateException(msg))
+        }
         _operationState.value = BackupOperationState.InProgress("Encrypting and uploading backup…")
-        return executeBackupInternal()
+        return executeBackupInternal(uid)
     }
 
     override suspend fun performScheduledBackup(): Boolean {
+        val uid = currentVerifiedUid() ?: return false
         val prefs = preferencesStore.preferencesFlow.first()
+        if (activeOwnerUid != uid || conversationRepository.currentActiveOwner() != uid) return false
         if (!prefs.autoBackupEnabled) return true
         if (NetworkPrivacyBoundary.evaluateDriveBackup(prefs) !is OutboundDecision.Allow) return false
-        return executeBackupInternal().isSuccess
+        return executeBackupInternal(uid).isSuccess
     }
 
-    private suspend fun executeBackupInternal(): Result<DriveBackupEntry> {
+    private suspend fun executeBackupInternal(expectedUid: String): Result<DriveBackupEntry> {
+        if (activeOwnerUid != expectedUid || conversationRepository.currentActiveOwner() != expectedUid) {
+            return Result.failure(IllegalStateException("Account mismatch during backup."))
+        }
         val prefs = preferencesStore.preferencesFlow.first()
         val privacyDecision = NetworkPrivacyBoundary.evaluateDriveBackup(prefs)
         if (privacyDecision is OutboundDecision.BlockUseLocal) {
-            _operationState.value = BackupOperationState.Error(privacyDecision.reason)
+            if (activeOwnerUid == expectedUid) {
+                _operationState.value = BackupOperationState.Error(privacyDecision.reason)
+            }
             return Result.failure(IllegalStateException(privacyDecision.reason))
         }
 
         val bundleJson = preferencesStore.readWrappedRecoveryBundle()
+        if (activeOwnerUid != expectedUid) {
+            return Result.failure(IllegalStateException("Account changed during backup."))
+        }
         if (bundleJson.isNullOrBlank()) {
             val msg = "Set a recovery passphrase before creating an encrypted backup."
             _operationState.value = BackupOperationState.Error(msg)
@@ -252,6 +367,9 @@ class BackupRepository(
         val envelopeBytes: ByteArray
         val payload: MobBackupPayloadV1
         try {
+            if (activeOwnerUid != expectedUid || conversationRepository.currentActiveOwner() != expectedUid) {
+                return Result.failure(IllegalStateException("Account changed before exporting conversations."))
+            }
             val snapshot = conversationRepository.exportDecryptedSnapshot()
             payload = MobBackupPayloadV1(
                 backupId = UUID.randomUUID().toString(),
@@ -263,15 +381,26 @@ class BackupRepository(
             )
             val envelope = backupCrypto.encryptPayload(payload, localBundle)
             envelopeBytes = PureJsonCodec.serializeEnvelope(envelope).toByteArray(Charsets.UTF_8)
-            _estimatedBackupBytes.value = envelopeBytes.size.toLong()
+            if (activeOwnerUid == expectedUid) {
+                _estimatedBackupBytes.value = envelopeBytes.size.toLong()
+            }
         } catch (e: Exception) {
             val msg = e.localizedMessage ?: "Failed to encrypt local backup."
-            preferencesStore.updateBackupStatus(prefs.lastBackupTimestampMs, prefs.lastBackupSizeBytes, "Encryption failed: $msg")
-            _operationState.value = BackupOperationState.Error(msg)
+            if (activeOwnerUid == expectedUid) {
+                preferencesStore.updateBackupStatus(prefs.lastBackupTimestampMs, prefs.lastBackupSizeBytes, "Encryption failed: $msg")
+                _operationState.value = BackupOperationState.Error(msg)
+            }
             return Result.failure(e)
         }
 
+        if (activeOwnerUid != expectedUid || conversationRepository.currentActiveOwner() != expectedUid) {
+            return Result.failure(IllegalStateException("Account changed before uploading backup."))
+        }
+
         val quotaRes = executeWithSilentRefresh { token -> driveApi.fetchStorageQuota(token) }
+        if (activeOwnerUid != expectedUid) {
+            return Result.failure(IllegalStateException("Account changed during quota check."))
+        }
         if (quotaRes is DriveApiResult.Success) {
             val quota = quotaRes.value
             _storageQuota.value = quota
@@ -308,6 +437,10 @@ class BackupRepository(
             )
         }
 
+        if (activeOwnerUid != expectedUid) {
+            return Result.failure(IllegalStateException("Account changed before recording backup status."))
+        }
+
         return when (uploadRes) {
             is DriveApiResult.Success -> {
                 val uploaded = uploadRes.value
@@ -322,16 +455,18 @@ class BackupRepository(
                     statusMessage = "Encrypted backup saved (${finalEntry.conversationCount} chats)"
                 )
                 val listRes = executeWithSilentRefresh { token -> driveApi.listBackups(token) }
-                if (listRes is DriveApiResult.Success) {
+                if (activeOwnerUid == expectedUid && listRes is DriveApiResult.Success) {
                     _driveBackups.value = listRes.value
                 }
                 val afterQuotaRes = executeWithSilentRefresh { token -> driveApi.fetchStorageQuota(token) }
-                if (afterQuotaRes is DriveApiResult.Success) {
+                if (activeOwnerUid == expectedUid && afterQuotaRes is DriveApiResult.Success) {
                     _storageQuota.value = afterQuotaRes.value
                 }
-                _operationState.value = BackupOperationState.Success(
-                    "Encrypted backup uploaded to Google Drive."
-                )
+                if (activeOwnerUid == expectedUid) {
+                    _operationState.value = BackupOperationState.Success(
+                        "Encrypted backup uploaded to Google Drive."
+                    )
+                }
                 Result.success(finalEntry)
             }
             else -> {
@@ -347,9 +482,18 @@ class BackupRepository(
         entry: DriveBackupEntry,
         recoveryPassphrase: String?
     ): Result<RestorePreview> {
+        val uid = currentVerifiedUid()
+        if (uid == null) {
+            val msg = "Sign in with Google before restoring a backup."
+            _operationState.value = BackupOperationState.Error(msg)
+            return Result.failure(IllegalStateException(msg))
+        }
         _operationState.value = BackupOperationState.InProgress("Downloading and verifying backup…")
         val downloadRes = executeWithSilentRefresh { token ->
             driveApi.downloadBackupBytes(token, entry.fileId)
+        }
+        if (activeOwnerUid != uid) {
+            return Result.failure(IllegalStateException("Account changed during backup download."))
         }
         val rawBytes = when (downloadRes) {
             is DriveApiResult.Success -> downloadRes.value
@@ -363,6 +507,9 @@ class BackupRepository(
         val localBundle = preferencesStore.readWrappedRecoveryBundle()?.let { raw ->
             runCatching { PureJsonCodec.parseLocalRecoveryBundle(raw) }.getOrNull()
         }
+        if (activeOwnerUid != uid) {
+            return Result.failure(IllegalStateException("Account changed during backup verification."))
+        }
 
         return try {
             val payload = backupCrypto.decryptEnvelopeBytes(
@@ -370,6 +517,9 @@ class BackupRepository(
                 recoveryPassphrase = recoveryPassphrase,
                 localBundle = localBundle
             )
+            if (activeOwnerUid != uid || conversationRepository.currentActiveOwner() != uid) {
+                return Result.failure(IllegalStateException("Account changed before preparing restore preview."))
+            }
             val conflicts = conversationRepository.countConflictingConversationIds(
                 payload.conversations.mapTo(HashSet()) { it.id }
             )
@@ -383,40 +533,56 @@ class BackupRepository(
             _operationState.value = BackupOperationState.Idle
             Result.success(preview)
         } catch (e: WrongRecoveryPassphraseException) {
-            _entryNeedingPassphrase.value = entry
-            val msg = e.message ?: "Enter your recovery passphrase to unlock this backup."
-            _operationState.value = BackupOperationState.Error(msg)
+            if (activeOwnerUid == uid) {
+                _entryNeedingPassphrase.value = entry
+                val msg = e.message ?: "Enter your recovery passphrase to unlock this backup."
+                _operationState.value = BackupOperationState.Error(msg)
+            }
             Result.failure(e)
         } catch (e: Exception) {
-            _entryNeedingPassphrase.value = null
-            val msg = e.localizedMessage ?: "Backup verification failed."
-            _operationState.value = BackupOperationState.Error(msg)
+            if (activeOwnerUid == uid) {
+                _entryNeedingPassphrase.value = null
+                val msg = e.localizedMessage ?: "Backup verification failed."
+                _operationState.value = BackupOperationState.Error(msg)
+            }
             Result.failure(e)
         }
     }
 
     override suspend fun confirmRestore(mode: RestoreConflictMode): Result<Unit> {
+        val uid = currentVerifiedUid()
+            ?: return Result.failure(IllegalStateException("Sign in with Google before restoring a backup."))
         val preview = _pendingRestorePreview.value
             ?: return Result.failure(IllegalStateException("No verified backup selected for restore."))
         _operationState.value = BackupOperationState.InProgress("Restoring conversations locally…")
 
         return try {
+            if (activeOwnerUid != uid || conversationRepository.currentActiveOwner() != uid) {
+                return Result.failure(IllegalStateException("Account changed before restore could apply."))
+            }
             conversationRepository.restoreFromSnapshot(
                 conversations = preview.payload.conversations,
                 messages = preview.payload.messages,
                 replaceExisting = (mode == RestoreConflictMode.REPLACE_ALL),
                 keepLocalOnConflict = true
             )
+            if (activeOwnerUid != uid) {
+                return Result.failure(IllegalStateException("Account changed during restore."))
+            }
             preferencesStore.applyRestoredPreferences(preview.payload.preferences.toUserPreferences())
             _pendingRestorePreview.value = null
             refreshLocalEstimate()
-            _operationState.value = BackupOperationState.Success(
-                "Restored ${preview.payload.conversations.size} conversations privately to this device."
-            )
+            if (activeOwnerUid == uid) {
+                _operationState.value = BackupOperationState.Success(
+                    "Restored ${preview.payload.conversations.size} conversations privately to this device."
+                )
+            }
             Result.success(Unit)
         } catch (e: Exception) {
-            val msg = "Restore aborted safely (local data unchanged): ${e.localizedMessage ?: "write failure"}"
-            _operationState.value = BackupOperationState.Error(msg)
+            if (activeOwnerUid == uid) {
+                val msg = "Restore aborted safely (local data unchanged): ${e.localizedMessage ?: "write failure"}"
+                _operationState.value = BackupOperationState.Error(msg)
+            }
             Result.failure(e)
         }
     }
@@ -427,16 +593,27 @@ class BackupRepository(
     }
 
     override suspend fun deleteBackup(fileId: String): Result<Unit> {
+        val uid = activeOwnerUid
+        if (uid.isNullOrBlank()) {
+            val msg = "Sign in with Google before deleting cloud backups."
+            _operationState.value = BackupOperationState.Error(msg)
+            return Result.failure(IllegalStateException(msg))
+        }
         _operationState.value = BackupOperationState.InProgress("Deleting cloud backup…")
         val res = executeWithSilentRefresh { token -> driveApi.deleteBackup(token, fileId) }
+        if (activeOwnerUid != uid) {
+            return Result.failure(IllegalStateException("Account changed during backup deletion."))
+        }
         return when (res) {
             is DriveApiResult.Success -> {
                 _driveBackups.value = _driveBackups.value.filterNot { it.fileId == fileId }
                 val afterQuota = executeWithSilentRefresh { token -> driveApi.fetchStorageQuota(token) }
-                if (afterQuota is DriveApiResult.Success) {
+                if (activeOwnerUid == uid && afterQuota is DriveApiResult.Success) {
                     _storageQuota.value = afterQuota.value
                 }
-                _operationState.value = BackupOperationState.Success("Cloud backup deleted.")
+                if (activeOwnerUid == uid) {
+                    _operationState.value = BackupOperationState.Success("Cloud backup deleted.")
+                }
                 Result.success(Unit)
             }
             else -> {
@@ -448,15 +625,27 @@ class BackupRepository(
     }
 
     override suspend fun disconnectGoogleDrive(deleteCloudBackups: Boolean): Result<Unit> {
+        val uid = activeOwnerUid
+        if (uid.isNullOrBlank()) {
+            val msg = "Sign in with Google before managing Google Drive backups."
+            _operationState.value = BackupOperationState.Error(msg)
+            return Result.failure(IllegalStateException(msg))
+        }
         _operationState.value = BackupOperationState.InProgress(
             if (deleteCloudBackups) "Deleting cloud backups and disconnecting…" else "Disconnecting Google Drive…"
         )
 
         if (deleteCloudBackups) {
             val listRes = executeWithSilentRefresh { token -> driveApi.listBackups(token) }
+            if (activeOwnerUid != uid) {
+                return Result.failure(IllegalStateException("Account changed during disconnect."))
+            }
             if (listRes is DriveApiResult.Success) {
                 for (entry in listRes.value) {
                     val delRes = executeWithSilentRefresh { token -> driveApi.deleteBackup(token, entry.fileId) }
+                    if (activeOwnerUid != uid) {
+                        return Result.failure(IllegalStateException("Account changed during disconnect."))
+                    }
                     if (delRes !is DriveApiResult.Success && delRes !is DriveApiResult.NotFound) {
                         val msg = extractFailureMessage(delRes) ?: "Failed deleting some cloud backups."
                         _operationState.value = BackupOperationState.Error(msg)
@@ -468,6 +657,10 @@ class BackupRepository(
                 _operationState.value = BackupOperationState.Error(msg)
                 return Result.failure(IllegalStateException(msg))
             }
+        }
+
+        if (activeOwnerUid != uid) {
+            return Result.failure(IllegalStateException("Account changed before disconnect finished."))
         }
 
         scheduler?.cancelScheduledBackup()
@@ -491,17 +684,28 @@ class BackupRepository(
     }
 
     override suspend fun setAutoBackupEnabled(enabled: Boolean): Result<Unit> {
+        val uid = activeOwnerUid
+        if (uid.isNullOrBlank()) {
+            val msg = "Sign in with Google before configuring scheduled backups."
+            _operationState.value = BackupOperationState.Error(msg)
+            return Result.failure(IllegalStateException(msg))
+        }
         val prefs = preferencesStore.preferencesFlow.first()
+        if (activeOwnerUid != uid) {
+            return Result.failure(IllegalStateException("Account changed while updating auto backup."))
+        }
         if (enabled && (!prefs.googleDriveConnected || !prefs.hasRecoveryCredential)) {
             val msg = "Connect Google Drive and set a recovery passphrase before enabling scheduled backups."
             _operationState.value = BackupOperationState.Error(msg)
             return Result.failure(IllegalStateException(msg))
         }
         preferencesStore.setAutoBackupEnabled(enabled)
-        if (enabled) {
-            scheduler?.scheduleDailyBackup()
-        } else {
-            scheduler?.cancelScheduledBackup()
+        if (activeOwnerUid == uid) {
+            if (enabled) {
+                scheduler?.scheduleDailyBackup(uid)
+            } else {
+                scheduler?.cancelScheduledBackup()
+            }
         }
         return Result.success(Unit)
     }
@@ -509,6 +713,15 @@ class BackupRepository(
     override fun clearOperationState() {
         _operationState.value = BackupOperationState.Idle
     }
+
+    private fun currentVerifiedUid(): String? {
+        val uid = activeOwnerUid?.takeIf { it.isNotBlank() } ?: return null
+        val repoUid = conversationRepository.currentActiveOwner()?.takeIf { it.isNotBlank() } ?: return null
+        return if (uid == repoUid) uid else null
+    }
+
+    private fun normalizeUid(uid: String?): String? =
+        uid?.trim()?.takeIf { it.isNotEmpty() }
 
     private suspend fun <T> executeWithSilentRefresh(
         call: suspend (accessToken: String) -> DriveApiResult<T>

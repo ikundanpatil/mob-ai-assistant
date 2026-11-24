@@ -12,9 +12,13 @@ import com.example.model.DeviceAction
 import com.example.model.DeviceActionType
 import com.example.model.InteractionMode
 import com.example.model.MessageSender
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import java.util.UUID
 
@@ -23,50 +27,83 @@ data class DecryptedHistorySnapshot(
     val messages: List<ChatMessage>
 )
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class ConversationRepository(
     private val dao: ConversationDao,
-    private val cryptoManager: LocalCryptoManager = LocalCryptoManager()
+    private val cryptoManager: LocalCryptoManager = LocalCryptoManager(),
+    initialOwnerUid: String? = null
 ) {
     val encryptionStatus: StateFlow<LocalEncryptionStatus> = cryptoManager.status
 
+    private val activeOwnerUidFlow = MutableStateFlow(normalizeUid(initialOwnerUid))
+
+    fun setActiveOwner(uid: String?) {
+        activeOwnerUidFlow.value = normalizeUid(uid)
+    }
+
+    fun currentActiveOwner(): String? = activeOwnerUidFlow.value
+
     fun observeConversations(searchQuery: String = ""): Flow<List<ConversationSummary>> {
         val trimmed = searchQuery.trim()
-        return if (trimmed.isEmpty()) {
-            dao.observeConversationsWithPreview().map { rows ->
-                rows.map { it.toDecryptedSummary() }
-            }
-        } else {
-            combine(
-                dao.observeConversationsWithPreview(),
-                dao.observeAllMessages()
-            ) { rows, allMessages ->
-                val messagesByConversation = allMessages.groupBy { it.conversationId }
-                rows.mapNotNull { row ->
-                    val summary = row.toDecryptedSummary()
-                    val titleMatches = summary.title.contains(trimmed, ignoreCase = true)
-                    val previewMatches = summary.lastMessagePreview.contains(trimmed, ignoreCase = true)
-                    val anyMessageMatches = if (titleMatches || previewMatches) {
-                        true
-                    } else {
-                        messagesByConversation[row.id].orEmpty().any { msg ->
-                            decryptSafeForDisplay(msg.content).contains(trimmed, ignoreCase = true)
+        return activeOwnerUidFlow.flatMapLatest { uid ->
+            if (uid.isNullOrBlank()) {
+                flowOf(emptyList())
+            } else if (trimmed.isEmpty()) {
+                dao.observeConversationsWithPreview(uid).map { rows ->
+                    rows.filter { it.ownerUid == uid && it.ownerUid.isNotBlank() }
+                        .map { it.toDecryptedSummary() }
+                }
+            } else {
+                combine(
+                    dao.observeConversationsWithPreview(uid),
+                    dao.observeAllMessages(uid)
+                ) { rows, allMessages ->
+                    val messagesByConversation = allMessages
+                        .filter { it.ownerUid == uid && it.ownerUid.isNotBlank() }
+                        .groupBy { it.conversationId }
+                    rows.filter { it.ownerUid == uid && it.ownerUid.isNotBlank() }
+                        .mapNotNull { row ->
+                            val summary = row.toDecryptedSummary()
+                            val titleMatches = summary.title.contains(trimmed, ignoreCase = true)
+                            val previewMatches = summary.lastMessagePreview.contains(trimmed, ignoreCase = true)
+                            val anyMessageMatches = if (titleMatches || previewMatches) {
+                                true
+                            } else {
+                                messagesByConversation[row.id].orEmpty().any { msg ->
+                                    decryptSafeForDisplay(msg.content).contains(trimmed, ignoreCase = true)
+                                }
+                            }
+                            if (titleMatches || previewMatches || anyMessageMatches) summary else null
                         }
-                    }
-                    if (titleMatches || previewMatches || anyMessageMatches) summary else null
                 }
             }
         }
     }
 
-    fun observeMessages(conversationId: String): Flow<List<ChatMessage>> =
-        dao.observeMessages(conversationId).map { list ->
-            list.map { it.toDomain() }
+    fun observeMessages(conversationId: String): Flow<List<ChatMessage>> {
+        if (conversationId.isBlank()) return flowOf(emptyList())
+        return activeOwnerUidFlow.flatMapLatest { uid ->
+            if (uid.isNullOrBlank()) {
+                flowOf(emptyList())
+            } else {
+                dao.observeMessages(uid, conversationId).map { list ->
+                    list.filter { it.ownerUid == uid && it.ownerUid.isNotBlank() }
+                        .map { it.toDomain() }
+                }
+            }
         }
+    }
 
-    suspend fun getMessagesOnce(conversationId: String): List<ChatMessage> =
-        dao.getMessagesOnce(conversationId).map { it.toDomain() }
+    suspend fun getMessagesOnce(conversationId: String): List<ChatMessage> {
+        val uid = activeOwnerUidFlow.value?.takeIf { it.isNotBlank() } ?: return emptyList()
+        if (conversationId.isBlank()) return emptyList()
+        return dao.getMessagesOnce(uid, conversationId)
+            .filter { it.ownerUid == uid && it.ownerUid.isNotBlank() }
+            .map { it.toDomain() }
+    }
 
     suspend fun createConversation(initialTitle: String): String {
+        val uid = requireAuthenticatedUid()
         val id = UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
         val cleanTitle = initialTitle.trim().take(48).ifBlank { "Conversation" }
@@ -75,42 +112,52 @@ class ConversationRepository(
                 id = id,
                 title = cryptoManager.encrypt(cleanTitle),
                 createdAt = now,
-                updatedAt = now
+                updatedAt = now,
+                ownerUid = uid
             )
         )
         return id
     }
 
     suspend fun addMessage(message: ChatMessage, updateTitleIfBlank: String? = null) {
-        dao.insertMessage(message.toEncryptedEntity())
+        val uid = requireAuthenticatedUid()
+        val existingOwner = dao.getConversationForOwnerOnce(uid, message.conversationId)?.ownerUid
+        if (existingOwner.isNullOrBlank() || existingOwner != uid) {
+            throw SecurityException("Cannot add message to conversation not owned by the active account.")
+        }
+        dao.insertMessage(message.toEncryptedEntity(ownerUid = uid))
         val now = message.timestamp
         if (updateTitleIfBlank != null) {
             val cleanTitle = updateTitleIfBlank.trim().take(48).ifBlank { "Conversation" }
             dao.updateConversationMeta(
+                ownerUid = uid,
                 id = message.conversationId,
                 title = cryptoManager.encrypt(cleanTitle),
                 updatedAt = now
             )
         } else {
-            dao.touchConversation(message.conversationId, now)
+            dao.touchConversation(ownerUid = uid, id = message.conversationId, updatedAt = now)
         }
     }
 
     suspend fun deleteConversation(id: String) {
-        dao.deleteConversationById(id)
+        val uid = activeOwnerUidFlow.value?.takeIf { it.isNotBlank() } ?: return
+        if (id.isBlank()) return
+        dao.deleteConversationById(uid, id)
     }
 
     suspend fun clearAllHistory() {
-        dao.clearAllHistory()
+        val uid = activeOwnerUidFlow.value?.takeIf { it.isNotBlank() } ?: return
+        dao.clearAllHistory(uid)
     }
 
     /**
      * Non-destructive upgrade path: encrypts pre-existing plaintext rows in Room
-     * without dropping or resetting user history. Safe to run repeatedly.
+     * without dropping, resetting, or altering any row's ownerUid. Safe to run repeatedly.
      */
     suspend fun migrateLegacyPlaintextRecords(): Int {
-        val conversations = dao.getAllConversationsOnce()
-        val messages = dao.getAllMessagesOnce()
+        val conversations = dao.getAllConversationsForEncryptionMigrationOnce()
+        val messages = dao.getAllMessagesForEncryptionMigrationOnce()
 
         val updatedConversations = conversations.mapNotNull { conv ->
             if (cryptoManager.isEncryptedEnvelope(conv.title)) {
@@ -141,13 +188,17 @@ class ConversationRepository(
     }
 
     /**
-     * Exports all conversations and messages in decrypted form for client-side backup encryption.
-     * Fails closed if any encrypted record cannot be verified/decrypted so corrupt placeholders are
-     * never backed up as valid data.
+     * Exports conversations and messages owned by the authenticated user in decrypted form
+     * for client-side backup encryption. Fails closed when unauthenticated or when encrypted
+     * records cannot be verified/decrypted.
      */
     suspend fun exportDecryptedSnapshot(): DecryptedHistorySnapshot {
-        val conversations = dao.getAllConversationsOnce()
-        val messages = dao.getAllMessagesOnce()
+        val uid = requireAuthenticatedUid()
+        val conversations = dao.getAllConversationsOnce(uid)
+            .filter { it.ownerUid == uid && it.ownerUid.isNotBlank() }
+        val ownedConvIds = conversations.mapTo(HashSet()) { it.id }
+        val messages = dao.getAllMessagesOnce(uid)
+            .filter { it.ownerUid == uid && it.ownerUid.isNotBlank() && it.conversationId in ownedConvIds }
 
         val decryptedMessages = messages.map { entity ->
             entity.toDomainStrict()
@@ -173,14 +224,17 @@ class ConversationRepository(
 
     suspend fun countConflictingConversationIds(incomingIds: Set<String>): Int {
         if (incomingIds.isEmpty()) return 0
-        val existingIds = dao.getAllConversationsOnce().mapTo(HashSet()) { it.id }
+        val uid = activeOwnerUidFlow.value?.takeIf { it.isNotBlank() } ?: return 0
+        val existingIds = dao.getAllConversationsOnce(uid)
+            .filter { it.ownerUid == uid && it.ownerUid.isNotBlank() }
+            .mapTo(HashSet()) { it.id }
         return incomingIds.count { it in existingIds }
     }
 
     /**
-     * Restores conversations and messages into encrypted local storage atomically.
-     * All incoming entries are encrypted before any Room write begins; an in-memory snapshot of
-     * existing rows is captured first so any write failure triggers explicit rollback.
+     * Restores conversations and messages into encrypted local storage for the active
+     * authenticated UID only. Never deletes or overwrites records belonging to another account
+     * or legacy pre-auth records.
      */
     suspend fun restoreFromSnapshot(
         conversations: List<ConversationSummary>,
@@ -188,15 +242,18 @@ class ConversationRepository(
         replaceExisting: Boolean,
         keepLocalOnConflict: Boolean = true
     ) {
-        val existingConversations = dao.getAllConversationsOnce()
-        val existingMessages = dao.getAllMessagesOnce()
-        val existingConvIds = existingConversations.mapTo(HashSet()) { it.id }
+        val uid = requireAuthenticatedUid()
+        val existingConversations = dao.getAllConversationsOnce(uid)
+            .filter { it.ownerUid == uid && it.ownerUid.isNotBlank() }
+        val ownedConvIds = existingConversations.mapTo(HashSet()) { it.id }
+        val existingMessages = dao.getAllMessagesOnce(uid)
+            .filter { it.ownerUid == uid && it.ownerUid.isNotBlank() && it.conversationId in ownedConvIds }
         val existingMsgIds = existingMessages.mapTo(HashSet()) { it.id }
 
         val validConversationIds = conversations.mapTo(HashSet()) { it.id }
 
         val filteredConversations = if (!replaceExisting && keepLocalOnConflict) {
-            conversations.filter { it.id !in existingConvIds }
+            conversations.filter { it.id !in ownedConvIds }
         } else {
             conversations
         }
@@ -210,32 +267,60 @@ class ConversationRepository(
                 }
         }
 
+        // Remap any primary key owned by another account (or unowned legacy row) to prevent REPLACE
+        // from overwriting another account's rows.
+        val convIdRemap = HashMap<String, String>()
+        val safeConversations = filteredConversations.map { summary ->
+            val currentOwner = dao.getConversationOwner(summary.id)
+            val targetId = if (currentOwner != null && currentOwner != uid) {
+                UUID.randomUUID().toString().also { convIdRemap[summary.id] = it }
+            } else {
+                summary.id
+            }
+            summary.copy(id = targetId)
+        }
+        val safeMessages = filteredMessages.map { msg ->
+            val mappedConvId = convIdRemap[msg.conversationId] ?: msg.conversationId
+            val currentMsgOwner = dao.getMessageOwner(msg.id)
+            val targetMsgId = if (currentMsgOwner != null && currentMsgOwner != uid) {
+                UUID.randomUUID().toString()
+            } else {
+                msg.id
+            }
+            msg.copy(id = targetMsgId, conversationId = mappedConvId)
+        }
+
         // Prepare & encrypt all records BEFORE mutating Room.
-        val encryptedConversations = filteredConversations.map { summary ->
+        val encryptedConversations = safeConversations.map { summary ->
             ConversationEntity(
                 id = summary.id,
                 title = cryptoManager.encrypt(summary.title.ifBlank { "Conversation" }),
                 createdAt = summary.createdAt,
-                updatedAt = summary.updatedAt
+                updatedAt = summary.updatedAt,
+                ownerUid = uid
             )
         }
-        val encryptedMessages = filteredMessages.map { msg ->
-            msg.toEncryptedEntity()
+        val encryptedMessages = safeMessages.map { msg ->
+            msg.toEncryptedEntity(ownerUid = uid)
         }
 
         try {
             if (replaceExisting) {
-                dao.replaceAllConversationsAndMessages(encryptedConversations, encryptedMessages)
+                dao.replaceAllConversationsAndMessagesForOwner(uid, encryptedConversations, encryptedMessages)
             } else {
                 dao.upsertConversationsAndMessages(encryptedConversations, encryptedMessages)
             }
         } catch (e: Exception) {
             runCatching {
-                dao.replaceAllConversationsAndMessages(existingConversations, existingMessages)
+                dao.replaceAllConversationsAndMessagesForOwner(uid, existingConversations, existingMessages)
             }
             throw e
         }
     }
+
+    private fun requireAuthenticatedUid(): String =
+        activeOwnerUidFlow.value?.takeIf { it.isNotBlank() }
+            ?: throw IllegalStateException("Authentication required to access account conversations.")
 
     private fun ConversationWithPreviewRow.toDecryptedSummary() = ConversationSummary(
         id = id,
@@ -303,7 +388,7 @@ class ConversationRepository(
         )
     }
 
-    private fun ChatMessage.toEncryptedEntity(): MessageEntity = MessageEntity(
+    private fun ChatMessage.toEncryptedEntity(ownerUid: String): MessageEntity = MessageEntity(
         id = id,
         conversationId = conversationId,
         sender = sender.name,
@@ -312,9 +397,14 @@ class ConversationRepository(
         actionType = action?.type?.name,
         actionLabel = cryptoManager.encryptNullable(action?.label),
         actionPayload = cryptoManager.encryptNullable(action?.payload),
-        timestamp = timestamp
+        timestamp = timestamp,
+        ownerUid = ownerUid
     )
 
     private fun decryptSafeForDisplay(value: String): String =
         cryptoManager.decryptDisplayOrPlaceholder(value)
+
+    private companion object {
+        fun normalizeUid(uid: String?): String? = uid?.trim()?.takeIf { it.isNotEmpty() }
+    }
 }

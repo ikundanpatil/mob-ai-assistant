@@ -183,23 +183,47 @@ class MobViewModel(
 
     private var activeRequestJob: Job? = null
     private var activeRequestToken: Long = 0L
+    private var lastProcessedUid: String? = normalizeUid(authSessionProvider.authState.value.uid)
 
     init {
+        conversationRepository.setActiveOwner(lastProcessedUid)
+        backupCoordinator?.onActiveUserChanged(lastProcessedUid)
+
         viewModelScope.launch {
+            val startupUid = lastProcessedUid
+            preferencesRepository.setActiveUser(startupUid)
+            voiceOutputService.onActiveUserChanged(startupUid.orEmpty())
             runCatching { conversationRepository.migrateLegacyPlaintextRecords() }
-            backupCoordinator?.refreshLocalEstimate()
+            if (startupUid != null) {
+                backupCoordinator?.refreshLocalEstimate()
+                backupCoordinator?.syncScheduledBackupForActiveUser()
+            }
             runCatching { authSessionProvider.attemptSilentSignIn() }
         }
         viewModelScope.launch {
             authSessionProvider.authState
-                .map { it.uid }
+                .map { normalizeUid(it.uid) }
                 .distinctUntilChanged()
                 .collect { uid ->
-                    cleanupStagedVoiceSampleAndRecording()
-                    voiceCloningDraftFlow.value = VoiceCloningUiState()
-                    preferencesRepository.setActiveVoiceUser(uid)
-                    voiceOutputService.onActiveUserChanged(uid.orEmpty())
-                    personalVoiceStateFlow.value = PersonalVoiceUiState()
+                    if (uid != lastProcessedUid) {
+                        val previousUid = lastProcessedUid
+                        lastProcessedUid = uid
+                        resetSessionForAccountChange()
+                        cleanupStagedVoiceSampleAndRecording()
+                        voiceCloningDraftFlow.value = VoiceCloningUiState()
+                        conversationRepository.setActiveOwner(uid)
+                        preferencesRepository.setActiveUser(uid)
+                        if (uid == null && previousUid != null) {
+                            preferencesRepository.clearSignedOutTransientPreferences()
+                        }
+                        voiceOutputService.onActiveUserChanged(uid.orEmpty())
+                        backupCoordinator?.onActiveUserChanged(uid)
+                        personalVoiceStateFlow.value = PersonalVoiceUiState()
+                        if (uid != null) {
+                            backupCoordinator?.refreshLocalEstimate()
+                            backupCoordinator?.syncScheduledBackupForActiveUser()
+                        }
+                    }
                 }
         }
         viewModelScope.launch {
@@ -263,10 +287,10 @@ class MobViewModel(
             PersonalVoiceUiState()
         } else {
             val filteredLocal = localCustomVoices
-                .filter { it.ownerUid.isBlank() || it.ownerUid == uid }
+                .filter { it.ownerUid.isNotBlank() && it.ownerUid == uid }
                 .map { it.copy(isCustom = true, ownerUid = uid) }
             val filteredCatalog = catalog.voices.filter { voice ->
-                !voice.isCustom || voice.ownerUid.isBlank() || voice.ownerUid == uid
+                !voice.isCustom || (voice.ownerUid.isNotBlank() && voice.ownerUid == uid)
             }
             val merged = mergeVoices(filteredLocal, filteredCatalog, uid)
             catalog.copy(voices = merged)
@@ -549,25 +573,29 @@ class MobViewModel(
 
     fun openSettingsOverlay() {
         showSettingsOverlayFlow.value = true
+        val startingUid = normalizeUid(authSessionProvider.authState.value.uid)
+        if (!authSessionProvider.authState.value.isSignedIn || startingUid == null) {
+            return
+        }
         viewModelScope.launch {
             backupCoordinator?.refreshLocalEstimate()
             val prefs = preferencesRepository.preferencesFlow.first()
+            if (normalizeUid(authSessionProvider.authState.value.uid) != startingUid) return@launch
             if (prefs.googleDriveConnected) {
                 backupCoordinator?.refreshQuotaAndBackups()
             }
-            if (authSessionProvider.authState.value.isSignedIn) {
-                runCatching { authSessionProvider.refreshSessionIfNeeded() }
-                val catalogState = personalVoiceStateFlow.value
-                val gateway = voiceCatalogGateway
-                if (authSessionProvider.authState.value.isSignedIn &&
-                    prefs.cloudVoiceConsent &&
-                    gateway != null &&
-                    gateway.isValidGatewayUrl(prefs.voiceGatewayUrl) &&
-                    !catalogState.hasLoadedOnce &&
-                    !catalogState.isLoading
-                ) {
-                    loadVoiceCatalog()
-                }
+            runCatching { authSessionProvider.refreshSessionIfNeeded() }
+            val catalogState = personalVoiceStateFlow.value
+            val gateway = voiceCatalogGateway
+            if (normalizeUid(authSessionProvider.authState.value.uid) == startingUid &&
+                authSessionProvider.authState.value.isSignedIn &&
+                prefs.cloudVoiceConsent &&
+                gateway != null &&
+                gateway.isValidGatewayUrl(prefs.voiceGatewayUrl) &&
+                !catalogState.hasLoadedOnce &&
+                !catalogState.isLoading
+            ) {
+                loadVoiceCatalog()
             }
         }
     }
@@ -644,6 +672,7 @@ class MobViewModel(
     }
 
     fun connectGoogleDrive() {
+        if (!isAuthenticatedSession()) return
         val coordinator = backupCoordinator ?: return
         viewModelScope.launch {
             when (val outcome = coordinator.connectGoogleDrive()) {
@@ -660,6 +689,7 @@ class MobViewModel(
     }
 
     fun onDriveAuthIntentResult(data: Intent?) {
+        if (!isAuthenticatedSession()) return
         val coordinator = backupCoordinator ?: return
         viewModelScope.launch {
             coordinator.handleAuthIntentResult(data)
@@ -667,6 +697,7 @@ class MobViewModel(
     }
 
     fun setRecoveryPassphrase(passphrase: String) {
+        if (!isAuthenticatedSession()) return
         val coordinator = backupCoordinator ?: return
         viewModelScope.launch {
             coordinator.setRecoveryPassphrase(passphrase)
@@ -674,6 +705,7 @@ class MobViewModel(
     }
 
     fun refreshDriveBackups() {
+        if (!isAuthenticatedSession()) return
         val coordinator = backupCoordinator ?: return
         viewModelScope.launch {
             coordinator.refreshQuotaAndBackups()
@@ -681,6 +713,7 @@ class MobViewModel(
     }
 
     fun triggerManualBackup() {
+        if (!isAuthenticatedSession()) return
         val coordinator = backupCoordinator ?: return
         viewModelScope.launch {
             coordinator.performManualBackup()
@@ -688,6 +721,7 @@ class MobViewModel(
     }
 
     fun setAutoBackupEnabled(enabled: Boolean) {
+        if (!isAuthenticatedSession()) return
         val coordinator = backupCoordinator ?: return
         viewModelScope.launch {
             coordinator.setAutoBackupEnabled(enabled)
@@ -695,6 +729,7 @@ class MobViewModel(
     }
 
     fun prepareRestore(entry: DriveBackupEntry, recoveryPassphrase: String? = null) {
+        if (!isAuthenticatedSession()) return
         val coordinator = backupCoordinator ?: return
         viewModelScope.launch {
             coordinator.prepareRestore(entry, recoveryPassphrase)
@@ -702,6 +737,7 @@ class MobViewModel(
     }
 
     fun confirmRestore(mode: RestoreConflictMode) {
+        if (!isAuthenticatedSession()) return
         val coordinator = backupCoordinator ?: return
         viewModelScope.launch {
             coordinator.confirmRestore(mode)
@@ -713,6 +749,7 @@ class MobViewModel(
     }
 
     fun deleteDriveBackup(fileId: String) {
+        if (!isAuthenticatedSession()) return
         val coordinator = backupCoordinator ?: return
         viewModelScope.launch {
             coordinator.deleteBackup(fileId)
@@ -720,6 +757,7 @@ class MobViewModel(
     }
 
     fun disconnectGoogleDrive(deleteCloudBackups: Boolean) {
+        if (!isAuthenticatedSession()) return
         val coordinator = backupCoordinator ?: return
         viewModelScope.launch {
             coordinator.disconnectGoogleDrive(deleteCloudBackups)
@@ -748,7 +786,8 @@ class MobViewModel(
 
     fun loadVoiceCatalog() {
         val auth = authSessionProvider.authState.value
-        if (!auth.isSignedIn) {
+        val startingUid = normalizeUid(auth.uid)
+        if (!auth.isSignedIn || startingUid == null) {
             personalVoiceStateFlow.value = PersonalVoiceUiState(
                 errorMessage = "Sign in with Google to load personal ElevenLabs voices.",
                 isAuthError = true
@@ -766,6 +805,7 @@ class MobViewModel(
         }
         viewModelScope.launch {
             val prefs = preferencesRepository.preferencesFlow.first()
+            if (normalizeUid(authSessionProvider.authState.value.uid) != startingUid) return@launch
             if (!prefs.cloudVoiceConsent) {
                 personalVoiceStateFlow.value = personalVoiceStateFlow.value.copy(
                     isLoading = false,
@@ -798,6 +838,7 @@ class MobViewModel(
             )
             when (val result = gateway.fetchElevenLabsVoices(cleanUrl)) {
                 is GatewayResult.Success -> {
+                    if (normalizeUid(authSessionProvider.authState.value.uid) != startingUid) return@launch
                     personalVoiceStateFlow.value = PersonalVoiceUiState(
                         isLoading = false,
                         voices = result.value,
@@ -808,6 +849,7 @@ class MobViewModel(
                     )
                 }
                 GatewayResult.Unconfigured -> {
+                    if (normalizeUid(authSessionProvider.authState.value.uid) != startingUid) return@launch
                     personalVoiceStateFlow.value = personalVoiceStateFlow.value.copy(
                         isLoading = false,
                         errorMessage = "Configure an HTTPS Voice Gateway URL to load ElevenLabs voices.",
@@ -817,6 +859,7 @@ class MobViewModel(
                     )
                 }
                 is GatewayResult.RateLimited -> {
+                    if (normalizeUid(authSessionProvider.authState.value.uid) != startingUid) return@launch
                     personalVoiceStateFlow.value = personalVoiceStateFlow.value.copy(
                         isLoading = false,
                         errorMessage = result.message,
@@ -826,6 +869,7 @@ class MobViewModel(
                     )
                 }
                 is GatewayResult.Unavailable -> {
+                    if (normalizeUid(authSessionProvider.authState.value.uid) != startingUid) return@launch
                     personalVoiceStateFlow.value = personalVoiceStateFlow.value.copy(
                         isLoading = false,
                         voices = if (result.endpointMissing || result.isAuthError) {
@@ -847,8 +891,9 @@ class MobViewModel(
     }
 
     fun selectPersonalVoice(voice: VoiceProfile) {
-        if (!authSessionProvider.authState.value.isSignedIn) return
+        val uid = normalizeUid(authSessionProvider.authState.value.uid) ?: return
         if (voice.voiceId.isBlank()) return
+        if (voice.isCustom && voice.ownerUid.isNotBlank() && voice.ownerUid.trim() != uid) return
         viewModelScope.launch {
             preferencesRepository.setSelectedVoice(voice.voiceId, voice.name)
         }
@@ -867,15 +912,24 @@ class MobViewModel(
 
     fun previewVoice(voice: VoiceProfile) {
         val auth = authSessionProvider.authState.value
-        if (!auth.isSignedIn) {
+        val uid = normalizeUid(auth.uid)
+        if (!auth.isSignedIn || uid == null) {
             personalVoiceStateFlow.value = personalVoiceStateFlow.value.copy(
                 errorMessage = "Sign in with Google to preview ElevenLabs voices.",
                 isAuthError = true
             )
             return
         }
+        if (voice.isCustom && voice.ownerUid.isNotBlank() && voice.ownerUid.trim() != uid) {
+            personalVoiceStateFlow.value = personalVoiceStateFlow.value.copy(
+                errorMessage = "You are not authorized to preview this custom voice.",
+                isAuthError = true
+            )
+            return
+        }
         viewModelScope.launch {
             val prefs = preferencesRepository.preferencesFlow.first()
+            if (normalizeUid(authSessionProvider.authState.value.uid) != uid) return@launch
             if (!prefs.cloudVoiceConsent) {
                 personalVoiceStateFlow.value = personalVoiceStateFlow.value.copy(
                     errorMessage = "Turn on Cloud Voice Providers consent in Privacy & Data to preview voices.",
@@ -888,7 +942,7 @@ class MobViewModel(
                 gatewayUrl = prefs.voiceGatewayUrl,
                 languageTag = prefs.language.localeTag,
                 speechRate = prefs.speechRate.rate,
-                userId = auth.uid.orEmpty()
+                userId = uid
             )
         }
     }
@@ -1183,6 +1237,8 @@ class MobViewModel(
 
     fun requestDeleteCustomVoice(voice: VoiceProfile) {
         if (!voice.isCustom) return
+        val uid = normalizeUid(authSessionProvider.authState.value.uid) ?: return
+        if (voice.ownerUid.isNotBlank() && voice.ownerUid.trim() != uid) return
         voiceCloningDraftFlow.value = voiceCloningDraftFlow.value.copy(
             pendingDeleteVoice = voice
         )
@@ -1197,9 +1253,10 @@ class MobViewModel(
     fun confirmDeleteCustomVoice() {
         val voice = voiceCloningDraftFlow.value.pendingDeleteVoice ?: return
         val auth = authSessionProvider.authState.value
-        val uid = auth.uid?.trim().orEmpty()
+        val uid = normalizeUid(auth.uid)
         voiceCloningDraftFlow.value = voiceCloningDraftFlow.value.copy(pendingDeleteVoice = null)
-        if (!auth.isSignedIn || uid.isEmpty()) return
+        if (!auth.isSignedIn || uid == null) return
+        if (!voice.isCustom || (voice.ownerUid.isNotBlank() && voice.ownerUid.trim() != uid)) return
 
         viewModelScope.launch {
             voiceCloningDraftFlow.value = voiceCloningDraftFlow.value.copy(
@@ -1368,10 +1425,13 @@ class MobViewModel(
 
         activeRequestJob = viewModelScope.launch {
             try {
+                val startingUid = normalizeUid(authSessionProvider.authState.value.uid)
                 val prefs = preferencesRepository.preferencesFlow.first()
-                if (requestToken != activeRequestToken) return@launch
+                if (requestToken != activeRequestToken || normalizeUid(authSessionProvider.authState.value.uid) != startingUid) {
+                    return@launch
+                }
 
-                val shouldSaveToRoom = prefs.saveHistoryLocally && !isEphemeralSessionFlow.value
+                val shouldSaveToRoom = startingUid != null && prefs.saveHistoryLocally && !isEphemeralSessionFlow.value
                 val convId: String
                 val rawHistory: List<ChatMessage>
 
@@ -1397,7 +1457,7 @@ class MobViewModel(
                     }
                 } else {
                     val currentId = activeConversationIdFlow.value
-                    val priorVisibleMessages = if (!isEphemeralSessionFlow.value && currentId != null) {
+                    val priorVisibleMessages = if (!isEphemeralSessionFlow.value && currentId != null && startingUid != null) {
                         conversationRepository.getMessagesOnce(currentId)
                     } else {
                         ephemeralMessagesFlow.value
@@ -1452,7 +1512,8 @@ class MobViewModel(
                     }
                 }
 
-                if (requestToken != activeRequestToken || activeConversationIdFlow.value != convId) {
+                val currentUid = normalizeUid(authSessionProvider.authState.value.uid)
+                if (requestToken != activeRequestToken || activeConversationIdFlow.value != convId || currentUid != startingUid) {
                     return@launch
                 }
 
@@ -1507,6 +1568,36 @@ class MobViewModel(
             }
         }
     }
+
+    private fun resetSessionForAccountChange() {
+        speechService.cancel()
+        voiceOutputService.stop()
+        activeRequestToken += 1L
+        activeRequestJob?.cancel()
+        activeRequestJob = null
+        isSendingFlow.value = false
+        overlayStateFlow.value = InteractionOverlayState.NONE
+        errorMessageFlow.value = null
+        lastFailedPromptFlow.value = null
+        draftTextFlow.value = ""
+        activeConversationIdFlow.value = null
+        isEphemeralSessionFlow.value = false
+        ephemeralMessagesFlow.value = emptyList()
+        historySearchQueryFlow.value = ""
+        pendingDriveAuthIntentFlow.value = null
+        micDeniedBannerFlow.value = false
+        if (destinationFlow.value == MobDestination.CONVERSATION) {
+            destinationFlow.value = MobDestination.HOME
+        }
+    }
+
+    private fun isAuthenticatedSession(): Boolean {
+        val auth = authSessionProvider.authState.value
+        return auth.isSignedIn && normalizeUid(auth.uid) != null
+    }
+
+    private fun normalizeUid(uid: String?): String? =
+        uid?.trim()?.takeIf { it.isNotEmpty() }
 
     override fun onCleared() {
         super.onCleared()

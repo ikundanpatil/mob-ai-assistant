@@ -12,48 +12,115 @@ data class ConversationWithPreviewRow(
     val title: String,
     val createdAt: Long,
     val updatedAt: Long,
-    val lastMessagePreview: String?
+    val lastMessagePreview: String?,
+    val ownerUid: String = ""
 )
 
 @Dao
 interface ConversationDao {
     @Query(
         """
-        SELECT c.id, c.title, c.createdAt, c.updatedAt,
-               (SELECT m.content FROM messages m WHERE m.conversationId = c.id ORDER BY m.timestamp DESC LIMIT 1) AS lastMessagePreview
+        SELECT c.id, c.title, c.createdAt, c.updatedAt, c.ownerUid,
+               (SELECT m.content FROM messages m
+                WHERE m.conversationId = c.id AND m.ownerUid = :ownerUid AND :ownerUid != ''
+                ORDER BY m.timestamp DESC LIMIT 1) AS lastMessagePreview
         FROM conversations c
+        WHERE c.ownerUid = :ownerUid AND :ownerUid != ''
         ORDER BY c.updatedAt DESC
         """
     )
-    fun observeConversationsWithPreview(): Flow<List<ConversationWithPreviewRow>>
+    fun observeConversationsWithPreview(ownerUid: String): Flow<List<ConversationWithPreviewRow>>
 
     @Query(
         """
-        SELECT DISTINCT c.id, c.title, c.createdAt, c.updatedAt,
-               (SELECT m2.content FROM messages m2 WHERE m2.conversationId = c.id ORDER BY m2.timestamp DESC LIMIT 1) AS lastMessagePreview
+        SELECT DISTINCT c.id, c.title, c.createdAt, c.updatedAt, c.ownerUid,
+               (SELECT m2.content FROM messages m2
+                WHERE m2.conversationId = c.id AND m2.ownerUid = :ownerUid AND :ownerUid != ''
+                ORDER BY m2.timestamp DESC LIMIT 1) AS lastMessagePreview
         FROM conversations c
-        LEFT JOIN messages m ON c.id = m.conversationId
-        WHERE c.title LIKE '%' || :query || '%' ESCAPE '\'
-           OR m.content LIKE '%' || :query || '%' ESCAPE '\'
+        LEFT JOIN messages m ON c.id = m.conversationId AND m.ownerUid = :ownerUid
+        WHERE c.ownerUid = :ownerUid AND :ownerUid != ''
+          AND (c.title LIKE '%' || :query || '%' ESCAPE '\'
+               OR m.content LIKE '%' || :query || '%' ESCAPE '\')
         ORDER BY c.updatedAt DESC
         """
     )
-    fun searchConversationsWithPreview(query: String): Flow<List<ConversationWithPreviewRow>>
+    fun searchConversationsWithPreview(ownerUid: String, query: String): Flow<List<ConversationWithPreviewRow>>
 
-    @Query("SELECT * FROM messages WHERE conversationId = :conversationId ORDER BY timestamp ASC")
-    fun observeMessages(conversationId: String): Flow<List<MessageEntity>>
+    @Query(
+        """
+        SELECT m.* FROM messages m
+        INNER JOIN conversations c ON c.id = m.conversationId
+        WHERE m.conversationId = :conversationId
+          AND m.ownerUid = :ownerUid
+          AND c.ownerUid = :ownerUid
+          AND :ownerUid != ''
+        ORDER BY m.timestamp ASC
+        """
+    )
+    fun observeMessages(ownerUid: String, conversationId: String): Flow<List<MessageEntity>>
 
-    @Query("SELECT * FROM messages ORDER BY timestamp ASC")
-    fun observeAllMessages(): Flow<List<MessageEntity>>
+    @Query(
+        """
+        SELECT * FROM messages
+        WHERE ownerUid = :ownerUid AND :ownerUid != ''
+        ORDER BY timestamp ASC
+        """
+    )
+    fun observeAllMessages(ownerUid: String): Flow<List<MessageEntity>>
 
+    @Query(
+        """
+        SELECT * FROM conversations
+        WHERE ownerUid = :ownerUid AND :ownerUid != ''
+        ORDER BY updatedAt DESC
+        """
+    )
+    suspend fun getAllConversationsOnce(ownerUid: String): List<ConversationEntity>
+
+    @Query(
+        """
+        SELECT * FROM conversations
+        WHERE id = :conversationId AND ownerUid = :ownerUid AND :ownerUid != ''
+        LIMIT 1
+        """
+    )
+    suspend fun getConversationForOwnerOnce(ownerUid: String, conversationId: String): ConversationEntity?
+
+    @Query("SELECT ownerUid FROM conversations WHERE id = :conversationId LIMIT 1")
+    suspend fun getConversationOwner(conversationId: String): String?
+
+    @Query("SELECT ownerUid FROM messages WHERE id = :messageId LIMIT 1")
+    suspend fun getMessageOwner(messageId: String): String?
+
+    @Query(
+        """
+        SELECT * FROM messages
+        WHERE ownerUid = :ownerUid AND :ownerUid != ''
+        ORDER BY timestamp ASC
+        """
+    )
+    suspend fun getAllMessagesOnce(ownerUid: String): List<MessageEntity>
+
+    @Query(
+        """
+        SELECT m.* FROM messages m
+        INNER JOIN conversations c ON c.id = m.conversationId
+        WHERE m.conversationId = :conversationId
+          AND m.ownerUid = :ownerUid
+          AND c.ownerUid = :ownerUid
+          AND :ownerUid != ''
+        ORDER BY m.timestamp ASC
+        """
+    )
+    suspend fun getMessagesOnce(ownerUid: String, conversationId: String): List<MessageEntity>
+
+    // Used exclusively by at-rest plaintext encryption migration while preserving each row's ownerUid.
     @Query("SELECT * FROM conversations ORDER BY updatedAt DESC")
-    suspend fun getAllConversationsOnce(): List<ConversationEntity>
+    suspend fun getAllConversationsForEncryptionMigrationOnce(): List<ConversationEntity>
 
     @Query("SELECT * FROM messages ORDER BY timestamp ASC")
-    suspend fun getAllMessagesOnce(): List<MessageEntity>
-
-    @Query("SELECT * FROM messages WHERE conversationId = :conversationId ORDER BY timestamp ASC")
-    suspend fun getMessagesOnce(conversationId: String): List<MessageEntity>
+    suspend fun getAllMessagesForEncryptionMigrationOnce(): List<MessageEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertConversation(conversation: ConversationEntity)
@@ -67,43 +134,69 @@ interface ConversationDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertMessages(messages: List<MessageEntity>)
 
-    @Query("UPDATE conversations SET title = :title, updatedAt = :updatedAt WHERE id = :id")
-    suspend fun updateConversationMeta(id: String, title: String, updatedAt: Long)
+    @Query(
+        """
+        UPDATE conversations
+        SET title = :title, updatedAt = :updatedAt
+        WHERE id = :id AND ownerUid = :ownerUid AND :ownerUid != ''
+        """
+    )
+    suspend fun updateConversationMeta(ownerUid: String, id: String, title: String, updatedAt: Long)
 
-    @Query("UPDATE conversations SET updatedAt = :updatedAt WHERE id = :id")
-    suspend fun touchConversation(id: String, updatedAt: Long)
+    @Query(
+        """
+        UPDATE conversations
+        SET updatedAt = :updatedAt
+        WHERE id = :id AND ownerUid = :ownerUid AND :ownerUid != ''
+        """
+    )
+    suspend fun touchConversation(ownerUid: String, id: String, updatedAt: Long)
 
-    @Query("DELETE FROM messages WHERE conversationId = :id")
-    suspend fun deleteMessagesForConversation(id: String)
+    @Query(
+        """
+        DELETE FROM messages
+        WHERE conversationId = :id AND ownerUid = :ownerUid AND :ownerUid != ''
+        """
+    )
+    suspend fun deleteMessagesForConversation(ownerUid: String, id: String)
 
-    @Query("DELETE FROM conversations WHERE id = :id")
-    suspend fun deleteConversationRowById(id: String)
+    @Query(
+        """
+        DELETE FROM conversations
+        WHERE id = :id AND ownerUid = :ownerUid AND :ownerUid != ''
+        """
+    )
+    suspend fun deleteConversationRowById(ownerUid: String, id: String)
 
     @Transaction
-    suspend fun deleteConversationById(id: String) {
-        deleteMessagesForConversation(id)
-        deleteConversationRowById(id)
+    suspend fun deleteConversationById(ownerUid: String, id: String) {
+        if (ownerUid.isBlank()) return
+        deleteMessagesForConversation(ownerUid, id)
+        deleteConversationRowById(ownerUid, id)
     }
 
-    @Query("DELETE FROM messages")
-    suspend fun deleteAllMessages()
+    @Query("DELETE FROM messages WHERE ownerUid = :ownerUid AND :ownerUid != ''")
+    suspend fun deleteAllMessagesForOwner(ownerUid: String)
 
-    @Query("DELETE FROM conversations")
-    suspend fun deleteAllConversations()
+    @Query("DELETE FROM conversations WHERE ownerUid = :ownerUid AND :ownerUid != ''")
+    suspend fun deleteAllConversationsForOwner(ownerUid: String)
 
     @Transaction
-    suspend fun clearAllHistory() {
-        deleteAllMessages()
-        deleteAllConversations()
+    suspend fun clearAllHistory(ownerUid: String) {
+        if (ownerUid.isBlank()) return
+        deleteAllMessagesForOwner(ownerUid)
+        deleteAllConversationsForOwner(ownerUid)
     }
 
     @Transaction
-    suspend fun replaceAllConversationsAndMessages(
+    suspend fun replaceAllConversationsAndMessagesForOwner(
+        ownerUid: String,
         conversations: List<ConversationEntity>,
         messages: List<MessageEntity>
     ) {
-        deleteAllMessages()
-        deleteAllConversations()
+        if (ownerUid.isBlank()) return
+        deleteAllMessagesForOwner(ownerUid)
+        deleteAllConversationsForOwner(ownerUid)
         if (conversations.isNotEmpty()) {
             upsertConversations(conversations)
         }

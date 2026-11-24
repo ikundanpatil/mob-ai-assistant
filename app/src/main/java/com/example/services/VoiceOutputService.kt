@@ -934,6 +934,22 @@ class HybridVoiceOutputService internal constructor(
         val cleanVoiceId = voice.voiceId.trim()
         if (cleanVoiceId.isEmpty()) return
         val normalizedUserId = userId.trim()
+        if (voice.isCustom &&
+            voice.ownerUid.isNotBlank() &&
+            normalizedUserId.isNotEmpty() &&
+            voice.ownerUid.trim() != normalizedUserId
+        ) {
+            _outputState.update {
+                it.copy(
+                    isSpeaking = false,
+                    speakingMessageId = null,
+                    previewingVoiceId = null,
+                    previewErrorMessage = "This custom voice belongs to another account.",
+                    previewAuthError = true
+                )
+            }
+            return
+        }
         activeUserId = normalizedUserId
 
         val sessionId = ++playbackSessionId

@@ -20,6 +20,8 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InterruptedIOException
+import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
@@ -80,19 +82,25 @@ class VoiceGatewayClient internal constructor(
     private val appCheckTokenProvider: suspend () -> String?,
     private val idTokenProvider: (suspend () -> String?)? = null,
     private val requireUserAuth: Boolean = false,
-    private val refreshIdTokenProvider: (suspend (Boolean) -> String?)? = null
+    private val refreshIdTokenProvider: (suspend (Boolean) -> String?)? = null,
+    private val requireAppCheck: Boolean = false,
+    private val refreshAppCheckTokenProvider: (suspend (Boolean) -> String?)? = null
 ) : VoiceCatalogGateway {
 
     constructor(
         idTokenProvider: (suspend () -> String?)? = null,
         requireUserAuth: Boolean = false,
-        refreshIdTokenProvider: (suspend (Boolean) -> String?)? = null
+        refreshIdTokenProvider: (suspend (Boolean) -> String?)? = null,
+        requireAppCheck: Boolean = false,
+        refreshAppCheckTokenProvider: (suspend (Boolean) -> String?)? = null
     ) : this(
         httpClient = defaultHttpClient(),
-        appCheckTokenProvider = { fetchFirebaseAppCheckToken() },
+        appCheckTokenProvider = { fetchFirebaseAppCheckToken(forceRefresh = false) },
         idTokenProvider = idTokenProvider,
         requireUserAuth = requireUserAuth,
-        refreshIdTokenProvider = refreshIdTokenProvider
+        refreshIdTokenProvider = refreshIdTokenProvider,
+        requireAppCheck = requireAppCheck,
+        refreshAppCheckTokenProvider = refreshAppCheckTokenProvider
     )
 
     fun validateGatewayUrl(rawUrl: String): GatewayUrlValidation {
@@ -138,6 +146,44 @@ class VoiceGatewayClient internal constructor(
         return scheme == "wss" && host.isNotEmpty()
     }
 
+    suspend fun checkGatewayHealth(
+        gatewayUrl: String
+    ): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        val base = when (val validation = validateGatewayUrl(gatewayUrl)) {
+            GatewayUrlValidation.Empty -> return@withContext GatewayResult.Unconfigured
+            is GatewayUrlValidation.Invalid -> return@withContext GatewayResult.Unavailable(validation.reason)
+            is GatewayUrlValidation.Valid -> validation.normalizedBaseUrl
+        }
+        val appCheckToken = resolveAppCheckToken(forceRefresh = false)
+        val requestBuilder = Request.Builder()
+            .url("$base/health")
+            .get()
+        if (!appCheckToken.isNullOrBlank()) {
+            requestBuilder.header("X-Firebase-AppCheck", appCheckToken)
+        }
+        try {
+            httpClient.newCall(requestBuilder.build()).execute().use { response ->
+                when {
+                    response.code in 300..399 -> GatewayResult.Unavailable(
+                        "Voice Gateway health check redirected unexpectedly (HTTP ${response.code})."
+                    )
+                    response.code in TIMEOUT_AND_GATEWAY_CODES -> GatewayResult.Unavailable(
+                        "Voice Gateway health check timed out or upstream unavailable (HTTP ${response.code})."
+                    )
+                    !response.isSuccessful -> GatewayResult.Unavailable(
+                        "Voice Gateway health check returned HTTP ${response.code}."
+                    )
+                    else -> GatewayResult.Success(Unit)
+                }
+            }
+        } catch (e: Exception) {
+            safeLogW("Voice Gateway health check failed", e)
+            GatewayResult.Unavailable(
+                formatNetworkExceptionMessage(e, "Voice Gateway health check unreachable.")
+            )
+        }
+    }
+
     suspend fun fetchElevenLabsSttToken(
         gatewayUrl: String,
         languageTag: String
@@ -155,7 +201,13 @@ class VoiceGatewayClient internal constructor(
                 isAuthError = true
             )
         }
-        val appCheckToken = runCatching { appCheckTokenProvider() }.getOrNull()
+        val initialAppCheckToken = resolveAppCheckToken(forceRefresh = false)
+        if (requireAppCheck && initialAppCheckToken.isNullOrBlank()) {
+            return@withContext GatewayResult.Unavailable(
+                "Firebase App Check verification unavailable for Voice Gateway; using Android SpeechRecognizer.",
+                isAuthError = true
+            )
+        }
 
         val bodyJson = buildString {
             append("""{"provider":"elevenlabs","language":""")
@@ -163,7 +215,7 @@ class VoiceGatewayClient internal constructor(
             append('}')
         }
 
-        fun buildRequest(idToken: String?): Request {
+        fun buildRequest(idToken: String?, appCheckToken: String?): Request {
             val builder = Request.Builder()
                 .url("$base/v1/voice/stt-token")
                 .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
@@ -177,7 +229,12 @@ class VoiceGatewayClient internal constructor(
         }
 
         try {
-            executeWithAuthRefresh(initialToken, ::buildRequest) { response ->
+            executeWithAuthRefresh(
+                initialIdToken = initialToken,
+                initialAppCheckToken = initialAppCheckToken,
+                allowAppCheckRefresh = true,
+                buildRequest = ::buildRequest
+            ) { response ->
                 when {
                     response.code == 401 -> GatewayResult.Unavailable(
                         "Voice Gateway rejected authentication (HTTP 401); using Android SpeechRecognizer.",
@@ -186,6 +243,12 @@ class VoiceGatewayClient internal constructor(
                     response.code == 403 -> GatewayResult.Unavailable(
                         "Voice Gateway denied App Check or authorization (HTTP 403); using Android SpeechRecognizer.",
                         isAuthError = true
+                    )
+                    response.code in 300..399 -> GatewayResult.Unavailable(
+                        "Voice Gateway redirected unexpectedly (HTTP ${response.code}); using Android SpeechRecognizer."
+                    )
+                    response.code in TIMEOUT_AND_GATEWAY_CODES -> GatewayResult.Unavailable(
+                        "Voice Gateway timed out (HTTP ${response.code}); using Android SpeechRecognizer."
                     )
                     response.code == 429 -> {
                         val retryAfter = response.header("Retry-After")?.toIntOrNull()
@@ -228,7 +291,7 @@ class VoiceGatewayClient internal constructor(
         } catch (e: Exception) {
             safeLogW("Failed to reach Voice Gateway for STT token", e)
             GatewayResult.Unavailable(
-                e.localizedMessage ?: "Voice Gateway unreachable; using Android SpeechRecognizer."
+                formatNetworkExceptionMessage(e, "Voice Gateway unreachable; using Android SpeechRecognizer.")
             )
         }
     }
@@ -249,9 +312,15 @@ class VoiceGatewayClient internal constructor(
                 isAuthError = true
             )
         }
-        val appCheckToken = runCatching { appCheckTokenProvider() }.getOrNull()
+        val initialAppCheckToken = resolveAppCheckToken(forceRefresh = false)
+        if (requireAppCheck && initialAppCheckToken.isNullOrBlank()) {
+            return@withContext GatewayResult.Unavailable(
+                "Firebase App Check verification unavailable. Please try again in a moment.",
+                isAuthError = true
+            )
+        }
 
-        fun buildRequest(idToken: String?): Request {
+        fun buildRequest(idToken: String?, appCheckToken: String?): Request {
             val builder = Request.Builder()
                 .url("$base/v1/voice/voices")
                 .get()
@@ -265,7 +334,12 @@ class VoiceGatewayClient internal constructor(
         }
 
         try {
-            executeWithAuthRefresh(initialToken, ::buildRequest) { response ->
+            executeWithAuthRefresh(
+                initialIdToken = initialToken,
+                initialAppCheckToken = initialAppCheckToken,
+                allowAppCheckRefresh = true,
+                buildRequest = ::buildRequest
+            ) { response ->
                 when {
                     response.code == 401 -> GatewayResult.Unavailable(
                         "Your Google session expired or was rejected (HTTP 401). Please sign in again.",
@@ -275,9 +349,15 @@ class VoiceGatewayClient internal constructor(
                         "Voice Gateway denied App Check or account authorization (HTTP 403).",
                         isAuthError = true
                     )
+                    response.code in 300..399 -> GatewayResult.Unavailable(
+                        "Voice Gateway redirected unexpectedly (HTTP ${response.code}); redirects are blocked for security."
+                    )
                     response.code in setOf(404, 405, 501) -> GatewayResult.Unavailable(
                         "Your Voice Gateway does not expose the voice catalog endpoint (GET /v1/voice/voices, HTTP ${response.code}).",
                         endpointMissing = true
+                    )
+                    response.code in TIMEOUT_AND_GATEWAY_CODES -> GatewayResult.Unavailable(
+                        "Voice catalog request timed out or upstream unavailable (HTTP ${response.code})."
                     )
                     response.code == 429 -> {
                         val retryAfter = response.header("Retry-After")?.toIntOrNull()
@@ -302,7 +382,7 @@ class VoiceGatewayClient internal constructor(
         } catch (e: Exception) {
             safeLogW("Failed to reach Voice Gateway for voice catalog", e)
             GatewayResult.Unavailable(
-                e.localizedMessage ?: "Network error while loading voices from Voice Gateway."
+                formatNetworkExceptionMessage(e, "Network error while loading voices from Voice Gateway.")
             )
         }
     }
@@ -360,11 +440,17 @@ class VoiceGatewayClient internal constructor(
                 isAuthError = true
             )
         }
-        val appCheckToken = runCatching { appCheckTokenProvider() }.getOrNull()
+        val initialAppCheckToken = resolveAppCheckToken(forceRefresh = false)
+        if (requireAppCheck && initialAppCheckToken.isNullOrBlank()) {
+            return@withContext GatewayResult.Unavailable(
+                "Firebase App Check verification unavailable for voice cloning.",
+                isAuthError = true
+            )
+        }
         val safeFileName = VoiceSampleValidator.sanitizeFileName(sampleFile.name)
         val cleanDescription = description.trim().take(MAX_VOICE_DESC_CHARS)
 
-        fun buildRequest(idToken: String?): Request {
+        fun buildRequest(idToken: String?, appCheckToken: String?): Request {
             val multipartBuilder = MultipartBody.Builder()
                 .setType(MultipartBody.FORM)
                 .addFormDataPart("name", cleanName)
@@ -390,7 +476,12 @@ class VoiceGatewayClient internal constructor(
         }
 
         try {
-            executeWithAuthRefresh(initialToken, ::buildRequest) { response ->
+            executeWithAuthRefresh(
+                initialIdToken = initialToken,
+                initialAppCheckToken = initialAppCheckToken,
+                allowAppCheckRefresh = true,
+                buildRequest = ::buildRequest
+            ) { response ->
                 when {
                     response.code == 401 -> GatewayResult.Unavailable(
                         "Your Google session expired or was rejected (HTTP 401). Please sign in again.",
@@ -399,6 +490,9 @@ class VoiceGatewayClient internal constructor(
                     response.code == 403 -> GatewayResult.Unavailable(
                         "Voice Gateway denied App Check or account authorization for voice cloning (HTTP 403).",
                         isAuthError = true
+                    )
+                    response.code in 300..399 -> GatewayResult.Unavailable(
+                        "Voice Gateway redirected unexpectedly (HTTP ${response.code}); redirects are blocked for security."
                     )
                     response.code in setOf(404, 405, 501) -> GatewayResult.Unavailable(
                         "Your Voice Gateway does not expose voice cloning yet (POST /v1/voice/clone, HTTP ${response.code}).",
@@ -409,6 +503,9 @@ class VoiceGatewayClient internal constructor(
                     )
                     response.code == 415 || response.code == 422 -> GatewayResult.Unavailable(
                         "Voice Gateway rejected the audio sample format or quality (HTTP ${response.code})."
+                    )
+                    response.code in TIMEOUT_AND_GATEWAY_CODES -> GatewayResult.Unavailable(
+                        "Voice cloning request timed out or upstream unavailable (HTTP ${response.code})."
                     )
                     response.code == 429 -> {
                         val retryAfter = response.header("Retry-After")?.toIntOrNull()
@@ -433,7 +530,7 @@ class VoiceGatewayClient internal constructor(
         } catch (e: Exception) {
             safeLogW("Failed to upload voice sample for cloning", e)
             GatewayResult.Unavailable(
-                e.localizedMessage ?: "Network error while uploading voice sample."
+                formatNetworkExceptionMessage(e, "Network error while uploading voice sample.")
             )
         }
     }
@@ -458,10 +555,16 @@ class VoiceGatewayClient internal constructor(
                 isAuthError = true
             )
         }
-        val appCheckToken = runCatching { appCheckTokenProvider() }.getOrNull()
+        val initialAppCheckToken = resolveAppCheckToken(forceRefresh = false)
+        if (requireAppCheck && initialAppCheckToken.isNullOrBlank()) {
+            return@withContext GatewayResult.Unavailable(
+                "Firebase App Check verification unavailable for voice deletion.",
+                isAuthError = true
+            )
+        }
         val encodedVoiceId = URLEncoder.encode(cleanVoiceId, "UTF-8").replace("+", "%20")
 
-        fun buildRequest(idToken: String?): Request {
+        fun buildRequest(idToken: String?, appCheckToken: String?): Request {
             val builder = Request.Builder()
                 .url("$base/v1/voice/$encodedVoiceId")
                 .delete()
@@ -475,7 +578,12 @@ class VoiceGatewayClient internal constructor(
         }
 
         try {
-            executeWithAuthRefresh(initialToken, ::buildRequest) { response ->
+            executeWithAuthRefresh(
+                initialIdToken = initialToken,
+                initialAppCheckToken = initialAppCheckToken,
+                allowAppCheckRefresh = true,
+                buildRequest = ::buildRequest
+            ) { response ->
                 when {
                     response.code == 401 -> GatewayResult.Unavailable(
                         "Your Google session expired or was rejected (HTTP 401). Please sign in again.",
@@ -485,9 +593,15 @@ class VoiceGatewayClient internal constructor(
                         "You are not authorized to delete this voice profile (HTTP 403).",
                         isAuthError = true
                     )
+                    response.code in 300..399 -> GatewayResult.Unavailable(
+                        "Voice Gateway redirected unexpectedly (HTTP ${response.code}); redirects are blocked for security."
+                    )
                     response.code in setOf(404, 405, 501) -> GatewayResult.Unavailable(
                         "Voice Gateway does not support remote voice deletion (DELETE /v1/voice/{voiceId}, HTTP ${response.code}).",
                         endpointMissing = true
+                    )
+                    response.code in TIMEOUT_AND_GATEWAY_CODES -> GatewayResult.Unavailable(
+                        "Voice deletion request timed out or upstream unavailable (HTTP ${response.code})."
                     )
                     response.code == 429 -> {
                         val retryAfter = response.header("Retry-After")?.toIntOrNull()
@@ -505,7 +619,7 @@ class VoiceGatewayClient internal constructor(
         } catch (e: Exception) {
             safeLogW("Failed to delete custom voice on Voice Gateway", e)
             GatewayResult.Unavailable(
-                e.localizedMessage ?: "Network error while deleting custom voice."
+                formatNetworkExceptionMessage(e, "Network error while deleting custom voice.")
             )
         }
     }
@@ -543,7 +657,13 @@ class VoiceGatewayClient internal constructor(
                 isAuthError = true
             )
         }
-        val appCheckToken = runCatching { appCheckTokenProvider() }.getOrNull()
+        val initialAppCheckToken = resolveAppCheckToken(forceRefresh = false)
+        if (requireAppCheck && initialAppCheckToken.isNullOrBlank()) {
+            return@withContext GatewayResult.Unavailable(
+                "Firebase App Check verification unavailable for Voice Gateway TTS; using Android TextToSpeech.",
+                isAuthError = true
+            )
+        }
 
         val bodyJson = buildString {
             append("""{"provider":""")
@@ -561,7 +681,7 @@ class VoiceGatewayClient internal constructor(
             append('}')
         }
 
-        fun buildRequest(idToken: String?): Request {
+        fun buildRequest(idToken: String?, appCheckToken: String?): Request {
             val builder = Request.Builder()
                 .url("$base/v1/voice/tts")
                 .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
@@ -576,7 +696,12 @@ class VoiceGatewayClient internal constructor(
 
         val stagingFile = File(targetFile.parentFile ?: File("."), "${targetFile.name}.tmp")
         try {
-            executeWithAuthRefresh(initialToken, ::buildRequest) { response ->
+            executeWithAuthRefresh(
+                initialIdToken = initialToken,
+                initialAppCheckToken = initialAppCheckToken,
+                allowAppCheckRefresh = true,
+                buildRequest = ::buildRequest
+            ) { response ->
                 when {
                     response.code == 401 -> GatewayResult.Unavailable(
                         "Voice Gateway rejected authentication (HTTP 401); using Android TextToSpeech.",
@@ -586,9 +711,15 @@ class VoiceGatewayClient internal constructor(
                         "Voice Gateway denied App Check or authorization (HTTP 403); using Android TextToSpeech.",
                         isAuthError = true
                     )
+                    response.code in 300..399 -> GatewayResult.Unavailable(
+                        "Voice Gateway TTS redirected unexpectedly (HTTP ${response.code}); using Android TextToSpeech."
+                    )
                     response.code in setOf(404, 405, 501) -> GatewayResult.Unavailable(
                         "Voice Gateway TTS endpoint is unavailable (HTTP ${response.code}); using Android TextToSpeech.",
                         endpointMissing = true
+                    )
+                    response.code in TIMEOUT_AND_GATEWAY_CODES -> GatewayResult.Unavailable(
+                        "Voice Gateway TTS timed out (HTTP ${response.code}); using Android TextToSpeech."
                     )
                     response.code == 429 -> {
                         val retryAfter = response.header("Retry-After")?.toIntOrNull()
@@ -614,7 +745,7 @@ class VoiceGatewayClient internal constructor(
             if (targetFile.exists()) targetFile.delete()
             safeLogW("Failed to stream TTS from Voice Gateway", e)
             GatewayResult.Unavailable(
-                e.localizedMessage ?: "Voice Gateway TTS unavailable; using Android TextToSpeech."
+                formatNetworkExceptionMessage(e, "Voice Gateway TTS unavailable; using Android TextToSpeech.")
             )
         }
     }
@@ -644,13 +775,20 @@ class VoiceGatewayClient internal constructor(
         } else {
             null
         }
-        val appCheckToken = if (attachGatewayAuth) {
-            runCatching { appCheckTokenProvider() }.getOrNull()
+        val initialAppCheckToken = if (attachGatewayAuth) {
+            resolveAppCheckToken(forceRefresh = false).also { tok ->
+                if (requireAppCheck && tok.isNullOrBlank()) {
+                    return@withContext GatewayResult.Unavailable(
+                        "Firebase App Check verification unavailable to preview voices.",
+                        isAuthError = true
+                    )
+                }
+            }
         } else {
             null
         }
 
-        fun buildRequest(idToken: String?): Request {
+        fun buildRequest(idToken: String?, appCheckToken: String?): Request {
             val builder = Request.Builder().url(cleanPreview).get()
             if (attachGatewayAuth) {
                 if (!appCheckToken.isNullOrBlank()) {
@@ -665,72 +803,70 @@ class VoiceGatewayClient internal constructor(
 
         val stagingFile = File(targetFile.parentFile ?: File("."), "${targetFile.name}.tmp")
         try {
-            val executor: suspend (Request) -> GatewayResult<File> = { req ->
-                httpClient.newCall(req).execute().use { response ->
-                    when {
-                        response.code == 401 -> GatewayResult.Unavailable(
-                            "Voice preview authentication rejected (HTTP 401).",
-                            isAuthError = true
-                        )
-                        response.code == 403 -> GatewayResult.Unavailable(
-                            "Voice preview access denied (HTTP 403).",
-                            isAuthError = true
-                        )
-                        response.code in setOf(404, 405, 501) -> GatewayResult.Unavailable(
-                            "Voice preview audio endpoint is unavailable (HTTP ${response.code}).",
-                            endpointMissing = true
-                        )
-                        !response.isSuccessful -> GatewayResult.Unavailable(
-                            "Voice preview returned HTTP ${response.code}."
-                        )
-                        else -> writeAudioResponseToFile(
-                            response = response,
-                            targetFile = targetFile,
-                            stagingFile = stagingFile,
-                            emptyErrorMessage = "Voice preview returned an empty audio stream.",
-                            unexpectedTypeErrorPrefix = "Voice preview returned unexpected content type"
-                        )
-                    }
-                }
-            }
             if (attachGatewayAuth) {
-                executeWithAuthRefresh(initialToken, ::buildRequest) { response ->
-                    when {
-                        response.code == 401 -> GatewayResult.Unavailable(
-                            "Voice preview authentication rejected (HTTP 401).",
-                            isAuthError = true
-                        )
-                        response.code == 403 -> GatewayResult.Unavailable(
-                            "Voice preview access denied (HTTP 403).",
-                            isAuthError = true
-                        )
-                        response.code in setOf(404, 405, 501) -> GatewayResult.Unavailable(
-                            "Voice preview audio endpoint is unavailable (HTTP ${response.code}).",
-                            endpointMissing = true
-                        )
-                        !response.isSuccessful -> GatewayResult.Unavailable(
-                            "Voice preview returned HTTP ${response.code}."
-                        )
-                        else -> writeAudioResponseToFile(
-                            response = response,
-                            targetFile = targetFile,
-                            stagingFile = stagingFile,
-                            emptyErrorMessage = "Voice preview returned an empty audio stream.",
-                            unexpectedTypeErrorPrefix = "Voice preview returned unexpected content type"
-                        )
-                    }
+                executeWithAuthRefresh(
+                    initialIdToken = initialToken,
+                    initialAppCheckToken = initialAppCheckToken,
+                    allowAppCheckRefresh = true,
+                    buildRequest = ::buildRequest
+                ) { response ->
+                    mapPreviewAudioResponse(response, targetFile, stagingFile)
                 }
             } else {
-                executor(buildRequest(null))
+                httpClient.newCall(buildRequest(null, null)).execute().use { response ->
+                    mapPreviewAudioResponse(response, targetFile, stagingFile)
+                }
             }
         } catch (e: Exception) {
             if (stagingFile.exists()) stagingFile.delete()
             if (targetFile.exists()) targetFile.delete()
             safeLogW("Failed to download voice preview", e)
             GatewayResult.Unavailable(
-                e.localizedMessage ?: "Network error while loading voice preview."
+                formatNetworkExceptionMessage(e, "Network error while loading voice preview.")
             )
         }
+    }
+
+    private fun mapPreviewAudioResponse(
+        response: Response,
+        targetFile: File,
+        stagingFile: File
+    ): GatewayResult<File> = when {
+        response.code == 401 -> GatewayResult.Unavailable(
+            "Voice preview authentication rejected (HTTP 401).",
+            isAuthError = true
+        )
+        response.code == 403 -> GatewayResult.Unavailable(
+            "Voice preview access denied (HTTP 403).",
+            isAuthError = true
+        )
+        response.code in 300..399 -> GatewayResult.Unavailable(
+            "Voice preview redirected unexpectedly (HTTP ${response.code})."
+        )
+        response.code in setOf(404, 405, 501) -> GatewayResult.Unavailable(
+            "Voice preview audio endpoint is unavailable (HTTP ${response.code}).",
+            endpointMissing = true
+        )
+        response.code in TIMEOUT_AND_GATEWAY_CODES -> GatewayResult.Unavailable(
+            "Voice preview request timed out or upstream unavailable (HTTP ${response.code})."
+        )
+        response.code == 429 -> {
+            val retryAfter = response.header("Retry-After")?.toIntOrNull()
+            GatewayResult.RateLimited(
+                retryAfterSeconds = retryAfter,
+                message = "Voice preview rate limit reached. Please wait a moment."
+            )
+        }
+        !response.isSuccessful -> GatewayResult.Unavailable(
+            "Voice preview returned HTTP ${response.code}."
+        )
+        else -> writeAudioResponseToFile(
+            response = response,
+            targetFile = targetFile,
+            stagingFile = stagingFile,
+            emptyErrorMessage = "Voice preview returned an empty audio stream.",
+            unexpectedTypeErrorPrefix = "Voice preview returned unexpected content type"
+        )
     }
 
     private suspend fun resolveIdToken(forceRefresh: Boolean): String? {
@@ -742,17 +878,56 @@ class VoiceGatewayClient internal constructor(
         }
     }
 
+    private suspend fun resolveAppCheckToken(forceRefresh: Boolean): String? {
+        val refresh = refreshAppCheckTokenProvider
+        return if (forceRefresh && refresh != null) {
+            runCatching { refresh.invoke(true) }.getOrNull()
+        } else {
+            runCatching { appCheckTokenProvider() }.getOrNull()
+        }
+    }
+
+    private fun looksLikeAppCheckRejection(response: Response): Boolean {
+        val reasonHeader = response.header("X-Mob-Auth-Reason")?.trim().orEmpty()
+        if (reasonHeader.equals("app_check", ignoreCase = true)) return true
+        if (reasonHeader.equals("voice_forbidden", ignoreCase = true)) return false
+        val snippet = runCatching { response.peekBody(1024L).string() }.getOrNull().orEmpty().lowercase()
+        if (snippet.contains("voice_forbidden")) return false
+        return snippet.contains("app_check") || snippet.contains("appcheck")
+    }
+
+    private fun formatNetworkExceptionMessage(e: Exception, fallback: String): String = when (e) {
+        is SocketTimeoutException, is InterruptedIOException ->
+            "Voice Gateway request timed out. Falling back cleanly."
+        else -> e.localizedMessage ?: fallback
+    }
+
     private suspend fun <T> executeWithAuthRefresh(
-        initialToken: String?,
-        buildRequest: (String?) -> Request,
+        initialIdToken: String?,
+        initialAppCheckToken: String?,
+        allowAppCheckRefresh: Boolean,
+        buildRequest: (idToken: String?, appCheckToken: String?) -> Request,
         handleResponse: (Response) -> GatewayResult<T>
     ): GatewayResult<T> {
-        httpClient.newCall(buildRequest(initialToken)).execute().use { firstResponse ->
-            if (firstResponse.code == 401 && !initialToken.isNullOrBlank() && refreshIdTokenProvider != null) {
-                val refreshedToken = resolveIdToken(forceRefresh = true)
-                if (!refreshedToken.isNullOrBlank()) {
+        httpClient.newCall(buildRequest(initialIdToken, initialAppCheckToken)).execute().use { firstResponse ->
+            if (firstResponse.code == 401 && !initialIdToken.isNullOrBlank() && refreshIdTokenProvider != null) {
+                val refreshedId = resolveIdToken(forceRefresh = true)
+                if (!refreshedId.isNullOrBlank()) {
                     firstResponse.close()
-                    httpClient.newCall(buildRequest(refreshedToken)).execute().use { retryResponse ->
+                    httpClient.newCall(buildRequest(refreshedId, initialAppCheckToken)).execute().use { retryResponse ->
+                        return handleResponse(retryResponse)
+                    }
+                }
+            }
+            if (firstResponse.code == 403 &&
+                allowAppCheckRefresh &&
+                refreshAppCheckTokenProvider != null &&
+                looksLikeAppCheckRejection(firstResponse)
+            ) {
+                val refreshedAppCheck = resolveAppCheckToken(forceRefresh = true)
+                if (!refreshedAppCheck.isNullOrBlank() && refreshedAppCheck != initialAppCheckToken) {
+                    firstResponse.close()
+                    httpClient.newCall(buildRequest(initialIdToken, refreshedAppCheck)).execute().use { retryResponse ->
                         return handleResponse(retryResponse)
                     }
                 }
@@ -1030,35 +1205,39 @@ class VoiceGatewayClient internal constructor(
         private const val MAX_VOICE_NAME_CHARS = 60
         private const val MAX_VOICE_DESC_CHARS = 240
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private val TIMEOUT_AND_GATEWAY_CODES = setOf(408, 502, 503, 504)
 
         private fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)
-            .writeTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(20, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .pingInterval(15, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .build()
 
-        private suspend fun fetchFirebaseAppCheckToken(): String? = suspendCancellableCoroutine { cont ->
-            try {
-                FirebaseAppCheck.getInstance()
-                    .getAppCheckToken(false)
-                    .addOnSuccessListener { result ->
-                        if (cont.isActive) cont.resume(result.token)
-                    }
-                    .addOnFailureListener { e ->
-                        try {
-                            Log.w(TAG, "App Check token unavailable for Voice Gateway request", e)
-                        } catch (_: Throwable) {
-                        }
-                        if (cont.isActive) cont.resume(null)
-                    }
-            } catch (e: Exception) {
+        internal suspend fun fetchFirebaseAppCheckToken(forceRefresh: Boolean = false): String? =
+            suspendCancellableCoroutine { cont ->
                 try {
-                    Log.w(TAG, "FirebaseAppCheck not initialized", e)
-                } catch (_: Throwable) {
+                    FirebaseAppCheck.getInstance()
+                        .getAppCheckToken(forceRefresh)
+                        .addOnSuccessListener { result ->
+                            if (cont.isActive) cont.resume(result.token)
+                        }
+                        .addOnFailureListener { e ->
+                            try {
+                                Log.w(TAG, "App Check token unavailable for Voice Gateway request", e)
+                            } catch (_: Throwable) {
+                            }
+                            if (cont.isActive) cont.resume(null)
+                        }
+                } catch (e: Exception) {
+                    try {
+                        Log.w(TAG, "FirebaseAppCheck not initialized", e)
+                    } catch (_: Throwable) {
+                    }
+                    if (cont.isActive) cont.resume(null)
                 }
-                if (cont.isActive) cont.resume(null)
             }
-        }
     }
 }

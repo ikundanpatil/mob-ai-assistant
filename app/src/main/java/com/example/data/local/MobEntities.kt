@@ -1,16 +1,22 @@
 package com.example.data.local
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
 
-@Entity(tableName = "conversations")
+@Entity(
+    tableName = "conversations",
+    indices = [Index(value = ["ownerUid"])]
+)
 data class ConversationEntity(
     @PrimaryKey val id: String,
     val title: String,
     val createdAt: Long,
-    val updatedAt: Long
+    val updatedAt: Long,
+    @ColumnInfo(defaultValue = "''")
+    val ownerUid: String = ""
 )
 
 @Entity(
@@ -23,7 +29,10 @@ data class ConversationEntity(
             onDelete = ForeignKey.CASCADE
         )
     ],
-    indices = [Index(value = ["conversationId"])]
+    indices = [
+        Index(value = ["conversationId"]),
+        Index(value = ["ownerUid"])
+    ]
 )
 data class MessageEntity(
     @PrimaryKey val id: String,
@@ -34,5 +43,7 @@ data class MessageEntity(
     val actionType: String?,
     val actionLabel: String?,
     val actionPayload: String?,
-    val timestamp: Long
+    val timestamp: Long,
+    @ColumnInfo(defaultValue = "''")
+    val ownerUid: String = ""
 )

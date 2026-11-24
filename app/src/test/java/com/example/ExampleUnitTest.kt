@@ -1,5 +1,9 @@
 package com.example
 
+import android.content.Context
+import com.example.auth.AuthSessionProvider
+import com.example.auth.AuthenticatedUser
+import com.example.auth.MobAuthState
 import com.example.data.local.ConversationDao
 import com.example.data.local.ConversationEntity
 import com.example.data.local.ConversationWithPreviewRow
@@ -272,10 +276,10 @@ class ExampleUnitTest {
         val now = 1_750_000_000_000L
         val oneDay = 24 * 60 * 60 * 1000L
         val dao = FakeConversationDao()
-        dao.upsertConversation(ConversationEntity("c1", "Call Rahul", now - 10_000L, now - 10_000L))
-        dao.upsertConversation(ConversationEntity("c2", "Medicine Alarm", now - oneDay, now - oneDay))
-        dao.upsertConversation(ConversationEntity("c3", "UPI Help", now - 3 * oneDay, now - 3 * oneDay))
-        dao.upsertConversation(ConversationEntity("c4", "Old Cab Ride", now - 20 * oneDay, now - 20 * oneDay))
+        dao.upsertConversation(ConversationEntity("c1", "Call Rahul", now - 10_000L, now - 10_000L, ownerUid = "uid-test"))
+        dao.upsertConversation(ConversationEntity("c2", "Medicine Alarm", now - oneDay, now - oneDay, ownerUid = "uid-test"))
+        dao.upsertConversation(ConversationEntity("c3", "UPI Help", now - 3 * oneDay, now - 3 * oneDay, ownerUid = "uid-test"))
+        dao.upsertConversation(ConversationEntity("c4", "Old Cab Ride", now - 20 * oneDay, now - 20 * oneDay, ownerUid = "uid-test"))
 
         val viewModel = MobViewModel(
             conversationRepository = testRepo(dao),
@@ -285,7 +289,8 @@ class ExampleUnitTest {
             assistantService = FakeAssistantService(
                 Result.success(AssistantResponse("Ok", InteractionMode.CONVERSATION, null))
             ),
-            currentTimeMillisProvider = { now }
+            currentTimeMillisProvider = { now },
+            authSessionProvider = SignedInTestAuthProvider("uid-test")
         )
         val collectJob = launch { viewModel.uiState.collect() }
         advanceUntilIdle()
@@ -449,11 +454,11 @@ class ExampleUnitTest {
     fun `openConversation cancels previous request and ignores delayed response from old conversation`() = runTest(testDispatcher) {
         val now = 1_750_000_000_000L
         val dao = FakeConversationDao()
-        dao.upsertConversation(ConversationEntity("conv_a", "Conv A", now, now))
-        dao.insertMessage(MessageEntity("ma1", "conv_a", "USER", "Old A user", "CONVERSATION", null, null, null, now))
-        dao.upsertConversation(ConversationEntity("conv_b", "Conv B", now, now))
-        dao.insertMessage(MessageEntity("mb1", "conv_b", "USER", "Conv B question", "CONVERSATION", null, null, null, now))
-        dao.insertMessage(MessageEntity("mb2", "conv_b", "MOB", "Conv B answer", "CONVERSATION", null, null, null, now + 1))
+        dao.upsertConversation(ConversationEntity("conv_a", "Conv A", now, now, ownerUid = "uid-test"))
+        dao.insertMessage(MessageEntity("ma1", "conv_a", "USER", "Old A user", "CONVERSATION", null, null, null, now, ownerUid = "uid-test"))
+        dao.upsertConversation(ConversationEntity("conv_b", "Conv B", now, now, ownerUid = "uid-test"))
+        dao.insertMessage(MessageEntity("mb1", "conv_b", "USER", "Conv B question", "CONVERSATION", null, null, null, now, ownerUid = "uid-test"))
+        dao.insertMessage(MessageEntity("mb2", "conv_b", "MOB", "Conv B answer", "CONVERSATION", null, null, null, now + 1, ownerUid = "uid-test"))
 
         val assistant = FakeAssistantService(
             Result.success(AssistantResponse("Stale reply for A", InteractionMode.CONVERSATION, null))
@@ -464,7 +469,8 @@ class ExampleUnitTest {
             preferencesRepository = FakePreferencesStore(),
             speechService = FakeSpeechService(),
             voiceOutputService = tts,
-            assistantService = assistant
+            assistantService = assistant,
+            authSessionProvider = SignedInTestAuthProvider("uid-test")
         )
         val collectJob = launch { viewModel.uiState.collect() }
         advanceUntilIdle()
@@ -492,8 +498,8 @@ class ExampleUnitTest {
 
         assertEquals("conv_b", viewModel.uiState.value.activeConversationId)
         assertEquals(listOf("Conv B question", "Conv B answer"), viewModel.uiState.value.messages.map { it.content })
-        assertFalse(dao.getMessagesOnce("conv_a").any { it.content == "Stale reply for A" })
-        assertFalse(dao.getMessagesOnce("conv_b").any { it.content == "Stale reply for A" })
+        assertFalse(dao.getMessagesOnce("uid-test", "conv_a").any { it.content == "Stale reply for A" })
+        assertFalse(dao.getMessagesOnce("uid-test", "conv_b").any { it.content == "Stale reply for A" })
         assertNull(tts.lastSpoken)
 
         collectJob.cancel()
@@ -512,7 +518,8 @@ class ExampleUnitTest {
             preferencesRepository = prefs,
             speechService = FakeSpeechService(),
             voiceOutputService = FakeVoiceOutputService(),
-            assistantService = assistant
+            assistantService = assistant,
+            authSessionProvider = SignedInTestAuthProvider("uid-test")
         )
         val collectJob = launch { viewModel.uiState.collect() }
         advanceUntilIdle()
@@ -523,8 +530,8 @@ class ExampleUnitTest {
         advanceUntilIdle()
         val convId = viewModel.uiState.value.activeConversationId!!
         assertEquals(2, viewModel.uiState.value.messages.size)
-        assertEquals(2, dao.getMessagesOnce(convId).size)
-        assertTrue(dao.getMessagesOnce(convId).all { it.content.startsWith("enc:v1:") })
+        assertEquals(2, dao.getMessagesOnce("uid-test", convId).size)
+        assertTrue(dao.getMessagesOnce("uid-test", convId).all { it.content.startsWith("enc:v1:") })
 
         // Disable History Saving mid-conversation
         viewModel.setSaveHistoryLocally(false)
@@ -548,7 +555,7 @@ class ExampleUnitTest {
             assistant.lastHistory?.map { it.content }
         )
         // Room still retains only the original 2 encrypted messages and decrypts them accurately
-        assertEquals(2, dao.getMessagesOnce(convId).size)
+        assertEquals(2, dao.getMessagesOnce("uid-test", convId).size)
         assertEquals(
             listOf("Saved question 1", "First saved reply."),
             repo.getMessagesOnce(convId).map { it.content }
@@ -651,16 +658,18 @@ class ExampleUnitTest {
 
         fun savedConversationCount(): Int = conversations.value.size
 
-        override fun observeConversationsWithPreview(): Flow<List<ConversationWithPreviewRow>> =
-            combineRows("")
+        override fun observeConversationsWithPreview(ownerUid: String): Flow<List<ConversationWithPreviewRow>> =
+            combineRows(ownerUid, "")
 
-        override fun searchConversationsWithPreview(query: String): Flow<List<ConversationWithPreviewRow>> =
-            combineRows(query.replace("\\%", "%").replace("\\_", "_").replace("\\\\", "\\"))
+        override fun searchConversationsWithPreview(ownerUid: String, query: String): Flow<List<ConversationWithPreviewRow>> =
+            combineRows(ownerUid, query.replace("\\%", "%").replace("\\_", "_").replace("\\\\", "\\"))
 
-        private fun combineRows(query: String): Flow<List<ConversationWithPreviewRow>> =
+        private fun combineRows(ownerUid: String, query: String): Flow<List<ConversationWithPreviewRow>> =
             conversations.map { list ->
-                val msgSnapshot = messages.value
-                list.sortedByDescending { it.updatedAt }
+                if (ownerUid.isBlank()) return@map emptyList()
+                val msgSnapshot = messages.value.filter { it.ownerUid == ownerUid }
+                list.filter { it.ownerUid == ownerUid }
+                    .sortedByDescending { it.updatedAt }
                     .filter { conv ->
                         if (query.isBlank()) true
                         else conv.title.contains(query, ignoreCase = true) ||
@@ -674,23 +683,43 @@ class ExampleUnitTest {
                             title = conv.title,
                             createdAt = conv.createdAt,
                             updatedAt = conv.updatedAt,
-                            lastMessagePreview = preview
+                            lastMessagePreview = preview,
+                            ownerUid = conv.ownerUid
                         )
                     }
             }
 
-        override fun observeMessages(conversationId: String): Flow<List<MessageEntity>> =
-            messages.map { list -> list.filter { it.conversationId == conversationId } }
+        override fun observeMessages(ownerUid: String, conversationId: String): Flow<List<MessageEntity>> =
+            messages.map { list ->
+                list.filter { ownerUid.isNotBlank() && it.ownerUid == ownerUid && it.conversationId == conversationId }
+            }
 
-        override fun observeAllMessages(): Flow<List<MessageEntity>> = messages
+        override fun observeAllMessages(ownerUid: String): Flow<List<MessageEntity>> =
+            messages.map { list -> list.filter { ownerUid.isNotBlank() && it.ownerUid == ownerUid } }
 
-        override suspend fun getAllConversationsOnce(): List<ConversationEntity> =
+        override suspend fun getAllConversationsOnce(ownerUid: String): List<ConversationEntity> =
+            if (ownerUid.isBlank()) emptyList() else conversations.value.filter { it.ownerUid == ownerUid }.sortedByDescending { it.updatedAt }
+
+        override suspend fun getConversationForOwnerOnce(ownerUid: String, conversationId: String): ConversationEntity? =
+            if (ownerUid.isBlank()) null else conversations.value.firstOrNull { it.id == conversationId && it.ownerUid == ownerUid }
+
+        override suspend fun getConversationOwner(conversationId: String): String? =
+            conversations.value.firstOrNull { it.id == conversationId }?.ownerUid
+
+        override suspend fun getMessageOwner(messageId: String): String? =
+            messages.value.firstOrNull { it.id == messageId }?.ownerUid
+
+        override suspend fun getAllMessagesOnce(ownerUid: String): List<MessageEntity> =
+            if (ownerUid.isBlank()) emptyList() else messages.value.filter { it.ownerUid == ownerUid }
+
+        override suspend fun getMessagesOnce(ownerUid: String, conversationId: String): List<MessageEntity> =
+            if (ownerUid.isBlank()) emptyList() else messages.value.filter { it.ownerUid == ownerUid && it.conversationId == conversationId }
+
+        override suspend fun getAllConversationsForEncryptionMigrationOnce(): List<ConversationEntity> =
             conversations.value.sortedByDescending { it.updatedAt }
 
-        override suspend fun getAllMessagesOnce(): List<MessageEntity> = messages.value
-
-        override suspend fun getMessagesOnce(conversationId: String): List<MessageEntity> =
-            messages.value.filter { it.conversationId == conversationId }
+        override suspend fun getAllMessagesForEncryptionMigrationOnce(): List<MessageEntity> =
+            messages.value
 
         override suspend fun upsertConversation(conversation: ConversationEntity) {
             conversations.value = conversations.value.filterNot { it.id == conversation.id } + conversation
@@ -712,50 +741,58 @@ class ExampleUnitTest {
             }
         }
 
-        override suspend fun updateConversationMeta(id: String, title: String, updatedAt: Long) {
+        override suspend fun updateConversationMeta(ownerUid: String, id: String, title: String, updatedAt: Long) {
+            if (ownerUid.isBlank()) return
             conversations.value = conversations.value.map {
-                if (it.id == id) it.copy(title = title, updatedAt = updatedAt) else it
+                if (it.id == id && it.ownerUid == ownerUid) it.copy(title = title, updatedAt = updatedAt) else it
             }
         }
 
-        override suspend fun touchConversation(id: String, updatedAt: Long) {
+        override suspend fun touchConversation(ownerUid: String, id: String, updatedAt: Long) {
+            if (ownerUid.isBlank()) return
             conversations.value = conversations.value.map {
-                if (it.id == id) it.copy(updatedAt = updatedAt) else it
+                if (it.id == id && it.ownerUid == ownerUid) it.copy(updatedAt = updatedAt) else it
             }
         }
 
-        override suspend fun deleteMessagesForConversation(id: String) {
-            messages.value = messages.value.filterNot { it.conversationId == id }
+        override suspend fun deleteMessagesForConversation(ownerUid: String, id: String) {
+            if (ownerUid.isBlank()) return
+            messages.value = messages.value.filterNot { it.conversationId == id && it.ownerUid == ownerUid }
         }
 
-        override suspend fun deleteConversationRowById(id: String) {
-            conversations.value = conversations.value.filterNot { it.id == id }
+        override suspend fun deleteConversationRowById(ownerUid: String, id: String) {
+            if (ownerUid.isBlank()) return
+            conversations.value = conversations.value.filterNot { it.id == id && it.ownerUid == ownerUid }
         }
 
-        override suspend fun deleteConversationById(id: String) {
-            deleteMessagesForConversation(id)
-            deleteConversationRowById(id)
+        override suspend fun deleteConversationById(ownerUid: String, id: String) {
+            deleteMessagesForConversation(ownerUid, id)
+            deleteConversationRowById(ownerUid, id)
         }
 
-        override suspend fun deleteAllMessages() {
-            messages.value = emptyList()
+        override suspend fun deleteAllMessagesForOwner(ownerUid: String) {
+            if (ownerUid.isBlank()) return
+            messages.value = messages.value.filterNot { it.ownerUid == ownerUid }
         }
 
-        override suspend fun deleteAllConversations() {
-            conversations.value = emptyList()
+        override suspend fun deleteAllConversationsForOwner(ownerUid: String) {
+            if (ownerUid.isBlank()) return
+            conversations.value = conversations.value.filterNot { it.ownerUid == ownerUid }
         }
 
-        override suspend fun clearAllHistory() {
-            deleteAllMessages()
-            deleteAllConversations()
+        override suspend fun clearAllHistory(ownerUid: String) {
+            deleteAllMessagesForOwner(ownerUid)
+            deleteAllConversationsForOwner(ownerUid)
         }
 
-        override suspend fun replaceAllConversationsAndMessages(
+        override suspend fun replaceAllConversationsAndMessagesForOwner(
+            ownerUid: String,
             conversations: List<ConversationEntity>,
             messages: List<MessageEntity>
         ) {
-            deleteAllMessages()
-            deleteAllConversations()
+            if (ownerUid.isBlank()) return
+            deleteAllMessagesForOwner(ownerUid)
+            deleteAllConversationsForOwner(ownerUid)
             upsertConversations(conversations)
             insertMessages(messages)
         }
@@ -767,6 +804,23 @@ class ExampleUnitTest {
             upsertConversations(conversations)
             insertMessages(messages)
         }
+    }
+
+    private class SignedInTestAuthProvider(uid: String) : AuthSessionProvider {
+        private val _authState = MutableStateFlow(
+            MobAuthState(
+                user = AuthenticatedUser(uid = uid, email = "$uid@example.com"),
+                isConfigured = true
+            )
+        )
+        override val authState: StateFlow<MobAuthState> = _authState.asStateFlow()
+        override suspend fun attemptSilentSignIn() = Unit
+        override suspend fun signInWithGoogle(activityContext: Context?) = Unit
+        override suspend fun refreshSessionIfNeeded() = Unit
+        override suspend fun getIdToken(forceRefresh: Boolean): String? = "tok"
+        override suspend fun signOut() { _authState.value = MobAuthState(isConfigured = true) }
+        override fun clearError() = Unit
+        override fun release() = Unit
     }
 
     private class FakePreferencesStore : PreferencesStore {

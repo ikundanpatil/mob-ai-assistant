@@ -55,7 +55,12 @@ class MainActivity : ComponentActivity() {
         val authManager = FirebaseAuthManager(applicationContext)
         val gatewayClient = VoiceGatewayClient(
             idTokenProvider = { authManager.getIdToken(forceRefresh = false) },
-            refreshIdTokenProvider = { forceRefresh -> authManager.getIdToken(forceRefresh = forceRefresh) }
+            requireUserAuth = true,
+            refreshIdTokenProvider = { forceRefresh -> authManager.getIdToken(forceRefresh = forceRefresh) },
+            requireAppCheck = true,
+            refreshAppCheckTokenProvider = { forceRefresh ->
+                VoiceGatewayClient.fetchFirebaseAppCheckToken(forceRefresh = forceRefresh)
+            }
         )
         val speechService = HybridSpeechService(applicationContext, gatewayClient)
         val voiceOutputService = HybridVoiceOutputService(applicationContext, gatewayClient)

@@ -9,7 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [ConversationEntity::class, MessageEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = true
 )
 abstract class MobDatabase : RoomDatabase() {
@@ -19,9 +19,31 @@ abstract class MobDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: MobDatabase? = null
 
-        // Placeholder for future non-destructive schema upgrades once version > 1.
-        // Currently verified at version = 1 with zero destructive fallback.
-        val NO_OP_FUTURE_MIGRATIONS: Array<Migration> = emptyArray()
+        /**
+         * Non-destructive v1 -> v2 migration adding account-ownership columns and indices.
+         * Legacy rows retain ownerUid = '' so they are safely preserved on disk without being
+         * assigned or exposed to any newly signed-in Firebase account.
+         */
+        val MIGRATION_1_2: Migration = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE conversations ADD COLUMN ownerUid TEXT NOT NULL DEFAULT ''"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_conversations_ownerUid` ON `conversations` (`ownerUid`)"
+                )
+                db.execSQL(
+                    "ALTER TABLE messages ADD COLUMN ownerUid TEXT NOT NULL DEFAULT ''"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_messages_ownerUid` ON `messages` (`ownerUid`)"
+                )
+            }
+        }
+
+        val ALL_MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2)
+
+        val NO_OP_FUTURE_MIGRATIONS: Array<Migration> = ALL_MIGRATIONS
 
         fun getInstance(context: Context): MobDatabase {
             return INSTANCE ?: synchronized(this) {
@@ -30,7 +52,7 @@ abstract class MobDatabase : RoomDatabase() {
                     MobDatabase::class.java,
                     "mob_assistant.db"
                 )
-                    .addMigrations(*NO_OP_FUTURE_MIGRATIONS)
+                    .addMigrations(*ALL_MIGRATIONS)
                     .build()
                     .also { INSTANCE = it }
             }
