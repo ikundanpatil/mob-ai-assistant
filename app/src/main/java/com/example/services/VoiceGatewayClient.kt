@@ -1296,6 +1296,14 @@ class VoiceGatewayClient internal constructor(
 
         internal suspend fun fetchFirebaseAppCheckToken(forceRefresh: Boolean = false): String? =
             suspendCancellableCoroutine { cont ->
+                if (!com.example.ai.isFirebaseInitialized()) {
+                    try {
+                        Log.w(TAG, "FirebaseApp is not initialized; App Check token unavailable.")
+                    } catch (_: Throwable) {
+                    }
+                    if (cont.isActive) cont.resume(null)
+                    return@suspendCancellableCoroutine
+                }
                 try {
                     FirebaseAppCheck.getInstance()
                         .getAppCheckToken(forceRefresh)

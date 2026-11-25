@@ -124,7 +124,7 @@ class MobAppContainer private constructor(
             val speechService = HybridSpeechService(appContext, gatewayClient)
             val voiceOutputService = HybridVoiceOutputService(appContext, gatewayClient)
             val voiceSampleManager = AndroidVoiceSampleManager(appContext)
-            val assistantService = FirebaseAssistantService()
+            val assistantService = FirebaseAssistantService(appContext)
             val audioInputDeviceManager = AndroidAudioInputDeviceManager(appContext)
 
             return MobViewModel(

@@ -77,6 +77,7 @@ object NoOpAuthSessionProvider : AuthSessionProvider {
 }
 
 internal interface FirebaseAuthGateway {
+    fun isFirebaseInitialized(): Boolean = true
     fun currentUser(): AuthenticatedUser?
     fun addAuthStateListener(listener: (AuthenticatedUser?) -> Unit): AutoCloseable
     suspend fun signInWithGoogleIdToken(idToken: String): AuthenticatedUser
@@ -110,12 +111,15 @@ class FirebaseAuthManager internal constructor(
         webClientIdProvider = { resolveDefaultWebClientId(context.applicationContext) }
     )
 
+    private fun isAuthConfigured(): Boolean =
+        firebaseGateway.isFirebaseInitialized() && !webClientIdProvider().isNullOrBlank()
+
     private val _authState = MutableStateFlow(
         MobAuthState(
             user = firebaseGateway.currentUser(),
             isLoading = false,
             errorMessage = null,
-            isConfigured = !webClientIdProvider().isNullOrBlank()
+            isConfigured = isAuthConfigured()
         )
     )
     override val authState: StateFlow<MobAuthState> = _authState.asStateFlow()
@@ -124,15 +128,21 @@ class FirebaseAuthManager internal constructor(
         _authState.update { current ->
             current.copy(
                 user = updatedUser,
-                isConfigured = !webClientIdProvider().isNullOrBlank()
+                isConfigured = isAuthConfigured()
             )
         }
     }
 
     override suspend fun attemptSilentSignIn() {
+        if (!firebaseGateway.isFirebaseInitialized()) {
+            _authState.update { it.copy(isConfigured = false) }
+            safeLogW("Silent Google sign-in skipped: Firebase is not initialized (missing app/google-services.json).")
+            return
+        }
+
         val current = firebaseGateway.currentUser()
         if (current != null) {
-            _authState.update { it.copy(user = current, errorMessage = null) }
+            _authState.update { it.copy(user = current, errorMessage = null, isConfigured = isAuthConfigured()) }
             refreshSessionIfNeeded()
             return
         }
@@ -170,13 +180,17 @@ class FirebaseAuthManager internal constructor(
     override suspend fun signInWithGoogle(activityContext: Context?) {
         if (_authState.value.isLoading) return
 
+        val firebaseReady = firebaseGateway.isFirebaseInitialized()
         val clientId = webClientIdProvider()
-        if (clientId.isNullOrBlank()) {
+        if (!firebaseReady || clientId.isNullOrBlank()) {
+            safeLogW(
+                "Google Sign-In unavailable (firebaseReady=$firebaseReady, hasWebClientId=${!clientId.isNullOrBlank()})."
+            )
             _authState.update {
                 it.copy(
                     isLoading = false,
                     isConfigured = false,
-                    errorMessage = "Google Sign-In is not configured yet. Add your SHA-1 in Firebase Console, enable Google Sign-In, and update google-services.json."
+                    errorMessage = "Google Sign-In is not configured yet. Add your SHA-1 in Firebase Console, enable Google Sign-In, and add app/google-services.json."
                 )
             }
             return
@@ -382,7 +396,10 @@ internal class SessionInvalidatedException(
 ) : Exception(message)
 
 internal class DefaultFirebaseAuthGateway : FirebaseAuthGateway {
-    private fun authOrNull(): FirebaseAuth? = runCatching { Firebase.auth }.getOrNull()
+    override fun isFirebaseInitialized(): Boolean = com.example.ai.isFirebaseInitialized()
+
+    private fun authOrNull(): FirebaseAuth? =
+        if (isFirebaseInitialized()) runCatching { Firebase.auth }.getOrNull() else null
 
     override fun currentUser(): AuthenticatedUser? = authOrNull()?.currentUser?.toModel()
 

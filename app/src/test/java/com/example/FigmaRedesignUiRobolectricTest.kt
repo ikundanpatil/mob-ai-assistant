@@ -1,11 +1,14 @@
 package com.example
 
+import android.Manifest
+import android.app.Application
 import android.content.Context
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -20,9 +23,7 @@ import com.example.data.local.MobDatabase
 import com.example.data.repository.ConversationRepository
 import com.example.data.repository.PreferencesStore
 import com.example.data.security.LocalCryptoManager
-import com.example.model.AudioInputDeviceOption
 import com.example.model.ChatMessage
-import com.example.model.FloatingAudioDeviceKind
 import com.example.model.InteractionMode
 import com.example.model.MobLanguage
 import com.example.model.SpeechRateOption
@@ -33,7 +34,10 @@ import com.example.model.UserPreferences
 import com.example.model.VoiceProfile
 import com.example.services.AssistantResponse
 import com.example.services.AssistantService
+import com.example.services.AudioDeviceKind
+import com.example.services.AudioInputDeviceOption
 import com.example.services.AudioInputDeviceSource
+import com.example.services.FirebaseAssistantService
 import com.example.services.GatewayResult
 import com.example.services.SpeechService
 import com.example.services.SpeechState
@@ -42,6 +46,7 @@ import com.example.services.VoiceOutputService
 import com.example.services.VoiceOutputState
 import com.example.ui.MobApp
 import com.example.viewmodel.MobViewModel
+import org.robolectric.Shadows
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -62,7 +67,7 @@ import org.robolectric.annotation.Config
 import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [36], qualifiers = "w412dp-h915dp")
 class FigmaRedesignUiRobolectricTest {
 
     @get:Rule
@@ -141,8 +146,7 @@ class FigmaRedesignUiRobolectricTest {
         composeTestRule.onNodeWithTag("personal_voice_section").assertIsDisplayed()
         composeTestRule.onNodeWithTag("settings_subpage_back_button").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("close_settings_button").performClick()
-        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("home_greeting_title").assertIsDisplayed()
 
         // Conversation History from Home
         composeTestRule.onNodeWithTag("home_conversation_history_row").performScrollTo().performClick()
@@ -154,8 +158,8 @@ class FigmaRedesignUiRobolectricTest {
         // Switch to Profile tab
         composeTestRule.onNodeWithTag("nav_tab_profile").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("profile_header_title").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("profile_mob_account_hero").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("profile_heading_title").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("profile_mob_account_row").assertIsDisplayed()
 
         // Open Settings overlay
         composeTestRule.onNodeWithTag("settings_button").performClick()
@@ -181,6 +185,11 @@ class FigmaRedesignUiRobolectricTest {
 
         composeTestRule.onNodeWithTag("ask_mob_input").performTextInput("Help me plan a light evening")
         composeTestRule.onNodeWithTag("primary_action_button").performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+            composeTestRule.onAllNodesWithText("02", substring = false)
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("conversation_list").assertIsDisplayed()
@@ -204,7 +213,7 @@ class FigmaRedesignUiRobolectricTest {
         // Open Personal Voice and select Asha Calm
         composeTestRule.onNodeWithTag("settings_button").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("settings_row_personal_voice").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("settings_personal_voice_row").performScrollTo().performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("select_voice_voice_calm").performScrollTo().performClick()
         composeTestRule.waitForIdle()
@@ -224,143 +233,117 @@ class FigmaRedesignUiRobolectricTest {
     }
 
     @Test
-    fun `floating assistant expand collapse dismiss reopen and mic audio settings controls work`() {
+    fun `no in-app floating MOB button renders on Home Chat or Profile`() {
         launchAndDismissSplash()
 
-        // Compact pill visible on Home
-        composeTestRule.onNodeWithTag("floating_assistant_compact_pill").assertIsDisplayed()
+        // Home
+        composeTestRule.onAllNodesWithTag("floating_assistant_compact_pill").assertCountEquals(0)
+        composeTestRule.onAllNodesWithTag("floating_assistant_expanded_card").assertCountEquals(0)
+        composeTestRule.onAllNodesWithTag("reopen_floating_assistant_button").assertCountEquals(0)
 
-        // Expand
-        composeTestRule.onNodeWithTag("floating_assistant_compact_pill").performClick()
+        // Chat
+        composeTestRule.onNodeWithTag("nav_tab_conversation").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("floating_assistant_expanded_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("ask_mob_input").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("chat_continue_by_voice_button").assertIsDisplayed()
+        composeTestRule.onAllNodesWithTag("floating_assistant_compact_pill").assertCountEquals(0)
+        composeTestRule.onAllNodesWithTag("floating_assistant_expanded_card").assertCountEquals(0)
+        composeTestRule.onAllNodesWithTag("reopen_floating_assistant_button").assertCountEquals(0)
 
-        // Toggle Mic off and back on
-        composeTestRule.onNodeWithTag("floating_mic_toggle_tile").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("Mic off").assertIsDisplayed()
-        assertTrue(viewModel.uiState.value.floatingAssistant.isMicMuted)
-        composeTestRule.onNodeWithTag("floating_mic_toggle_tile").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("Mic on").assertIsDisplayed()
-        assertFalse(viewModel.uiState.value.floatingAssistant.isMicMuted)
-
-        // Toggle Audio off and back on
-        composeTestRule.onNodeWithTag("floating_audio_toggle_tile").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("Audio off").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("floating_audio_toggle_tile").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("Audio on").assertIsDisplayed()
-
-        // Collapse and Re-expand
-        composeTestRule.onNodeWithTag("floating_collapse_button").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("floating_assistant_compact_pill").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("floating_assistant_compact_pill").performClick()
-        composeTestRule.waitForIdle()
-
-        // Dismiss -> Floating hides, Navbar reopen button appears -> Reopen restores expanded card
-        composeTestRule.onNodeWithTag("floating_dismiss_button").performClick()
+        // Profile
+        composeTestRule.onNodeWithTag("nav_tab_profile").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onAllNodesWithTag("floating_assistant_compact_pill").assertCountEquals(0)
-        composeTestRule.onNodeWithTag("reopen_floating_assistant_button").assertIsDisplayed().performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("floating_assistant_expanded_card").assertIsDisplayed()
+        composeTestRule.onAllNodesWithTag("floating_assistant_expanded_card").assertCountEquals(0)
+        composeTestRule.onAllNodesWithTag("reopen_floating_assistant_button").assertCountEquals(0)
     }
 
     @Test
-    fun `floating assistant settings mic picker and voice picker reflect real inputs and honest mode limits`() {
-        authProvider.setSignedIn("uid-alpha", "alpha@mob.example", "Alpha User")
+    fun `chat continue by voice triggers voice listening and speaks assistant reply`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        Shadows.shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
         launchAndDismissSplash()
 
-        // Open expanded card -> Settings
-        composeTestRule.onNodeWithTag("floating_assistant_compact_pill").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("floating_settings_tile").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("floating_assistant_settings_sheet").assertIsDisplayed()
-
-        // Select Hello MOB -> verify honest wake-word limitation disclosure appears (no fake wake-word)
-        composeTestRule.onNodeWithTag("floating_mode_wake_row").performScrollTo().performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("floating_settings_mode_notice")
-            .assertIsDisplayed()
-            .assertTextContains("wake-word", substring = true)
-
-        // Select Continuous -> verify honest foreground limitation disclosure
-        composeTestRule.onNodeWithTag("floating_mode_continuous_row").performScrollTo().performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("floating_settings_mode_notice")
-            .assertTextContains("while MOB is open", substring = true)
-
-        // Reset back to Tap to talk
-        composeTestRule.onNodeWithTag("floating_mode_tap_row").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("nav_tab_conversation").performClick()
         composeTestRule.waitForIdle()
 
-        // Microphone picker: only real phone mic initially (no fabricated Bluetooth)
-        composeTestRule.onNodeWithTag("floating_settings_microphone_row").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("floating_microphone_choices_overlay").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("floating_mic_device_default").assertIsDisplayed()
-        composeTestRule.onAllNodesWithTag("floating_mic_device_77").assertCountEquals(0)
-        composeTestRule.onNodeWithTag("floating_mic_picker_close_button").performClick()
+        composeTestRule.onNodeWithTag("chat_continue_by_voice_button").performClick()
         composeTestRule.waitForIdle()
 
-        // Connect real external device in source -> picker shows and routes selected device ID
-        audioDeviceSource.setExternalBluetoothConnected(deviceId = 77, name = "Pixel Buds Pro")
-        composeTestRule.onNodeWithTag("floating_settings_microphone_row").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("floating_mic_device_77").assertIsDisplayed().performClick()
-        composeTestRule.waitForIdle()
-        assertEquals(77, speechService.preferredDeviceId)
+        assertTrue(speechService.state.value.isListening)
 
-        // Open Voice picker -> select loaded ElevenLabs voice
-        composeTestRule.onNodeWithTag("floating_settings_voice_row").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("floating_voice_choices_overlay").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("floating_voice_option_voice_calm").performClick()
-        composeTestRule.waitForIdle()
-        assertEquals("voice_calm", viewModel.uiState.value.preferences.selectedVoiceId)
-    }
-
-    @Test
-    fun `floating assistant renders listening thinking speaking and error states faithfully`() {
-        launchAndDismissSplash()
-
-        // Trigger Listening state via floating session
-        composeTestRule.runOnUiThread {
-            viewModel.startVoiceListening(fromFloating = true)
-            speechService.emitPartial("Help me make this week feel lighter.")
-        }
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("floating_listening_pill").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("floating_listening_context_card")
-            .assertIsDisplayed()
-            .assertTextContains("Help me make this week feel lighter.", substring = true)
-
-        // Complete STT -> Assistant responds -> Speaking state renders when TTS speaks
         composeTestRule.runOnUiThread {
             speechService.completeFinal("Help me make this week feel lighter.")
         }
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("floating_speaking_pill").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("floating_speaking_context_card").assertIsDisplayed()
-
-        // Tap Speaking pill interrupts TTS
-        composeTestRule.onNodeWithTag("floating_speaking_pill").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("floating_assistant_compact_pill").assertIsDisplayed()
-
-        // Error state from speech service surfaces Floating Error Card
-        composeTestRule.runOnUiThread {
-            speechService.emitError("Speech service temporarily unavailable.")
+        composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+            composeTestRule.onAllNodesWithText("01", substring = false)
+                .fetchSemanticsNodes()
+                .isNotEmpty()
         }
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("floating_error_pill").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("floating_error_context_card")
-            .assertIsDisplayed()
-            .assertTextContains("Speech service temporarily unavailable.", substring = true)
+
+        composeTestRule.onNodeWithText("Help me make this week feel lighter.").assertIsDisplayed()
+        composeTestRule.onNodeWithText("01").assertIsDisplayed()
+        assertTrue(voiceOutputService.outputState.value.isSpeaking)
+    }
+
+    @Test
+    fun `unconfigured Firebase shows clear Chat configuration message without crashing or raw exception`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val realFirebaseAssistant = FirebaseAssistantService(context)
+        val unconfiguredVm = MobViewModel(
+            conversationRepository = ConversationRepository(
+                database.conversationDao(),
+                LocalCryptoManager.createInMemoryForTesting()
+            ),
+            preferencesRepository = prefsStore,
+            speechService = speechService,
+            voiceOutputService = voiceOutputService,
+            assistantService = realFirebaseAssistant,
+            authSessionProvider = authProvider,
+            voiceCatalogGateway = voiceCatalogGateway,
+            audioInputDeviceSource = audioDeviceSource
+        )
+
+        composeTestRule.setContent {
+            MobApp(viewModel = unconfiguredVm)
+        }
+        composeTestRule.onNodeWithTag("mob_splash_screen").performClick()
+        composeTestRule.mainClock.advanceTimeBy(500L)
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("nav_tab_conversation").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("ask_mob_input").performTextInput("Hello MOB")
+        composeTestRule.onNodeWithTag("primary_action_button").performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+            composeTestRule.onAllNodesWithText("google-services.json", substring = true)
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        composeTestRule.waitForIdle()
+
+        // Must never expose raw FirebaseApp initialization stack/message in Chat
+        composeTestRule.onAllNodesWithText("Default FirebaseApp is not initialized", substring = true)
+            .assertCountEquals(0)
+        // Must surface clear user-facing configuration guidance
+        composeTestRule.onNodeWithText("google-services.json", substring = true).assertIsDisplayed()
+
+        // Non-Firebase offline commands remain functional when Cloud AI consent is disabled
+        composeTestRule.runOnUiThread {
+            unconfiguredVm.setCloudAiConsent(false)
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("ask_mob_input").performTextInput("Call 9876543210")
+        composeTestRule.onNodeWithTag("primary_action_button").performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+            composeTestRule.onAllNodesWithText("Open Dialer", substring = false)
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Open Dialer").assertIsDisplayed()
     }
 
     private class FakeAuthProvider : AuthSessionProvider {
@@ -587,7 +570,7 @@ class FigmaRedesignUiRobolectricTest {
                 deviceId = null,
                 title = "Phone microphone",
                 subtitle = "Built-in · Default",
-                kind = FloatingAudioDeviceKind.PHONE_MIC
+                kind = AudioDeviceKind.PHONE_MIC
             )
         )
 
@@ -597,13 +580,13 @@ class FigmaRedesignUiRobolectricTest {
                     deviceId = null,
                     title = "Phone microphone",
                     subtitle = "Built-in · Default",
-                    kind = FloatingAudioDeviceKind.PHONE_MIC
+                    kind = AudioDeviceKind.PHONE_MIC
                 ),
                 AudioInputDeviceOption(
                     deviceId = deviceId,
                     title = name,
                     subtitle = "Connected device · Bluetooth",
-                    kind = FloatingAudioDeviceKind.BLUETOOTH
+                    kind = AudioDeviceKind.BLUETOOTH
                 )
             )
         }

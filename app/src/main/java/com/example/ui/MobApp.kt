@@ -63,14 +63,12 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.R
-import com.example.model.FloatingListeningMode
 import com.example.model.InteractionOverlayState
-import com.example.model.MessageSender
 import com.example.model.MobDestination
 import com.example.services.DeviceActionExecutor
-import com.example.ui.components.FloatingMobAssistantOverlay
 import com.example.ui.components.InlineInteractionStateOverlay
 import com.example.ui.components.MobBackground
 import com.example.ui.components.MobBottomNavigationBar
@@ -89,7 +87,6 @@ import com.example.ui.theme.MobBackgroundBlack
 import com.example.ui.theme.MobTextSecondary
 import com.example.ui.theme.MobTheme
 import com.example.viewmodel.MobViewModel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
@@ -107,8 +104,6 @@ fun MobApp(viewModel: MobViewModel) {
 
     var initialSettingsSubPage by remember { mutableStateOf<SettingsSubPage?>(null) }
     var showSplash by rememberSaveable { mutableStateOf(true) }
-    var continuousFollowUpArmed by rememberSaveable { mutableStateOf(false) }
-    var sawContinuousTurnActivity by remember { mutableStateOf(false) }
     var hasMicPermission by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(
@@ -120,19 +115,12 @@ fun MobApp(viewModel: MobViewModel) {
 
     DisposableEffect(lifecycleOwner, context, viewModel) {
         val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_RESUME -> {
-                    hasMicPermission = ContextCompat.checkSelfPermission(
-                        context,
-                        Manifest.permission.RECORD_AUDIO
-                    ) == PackageManager.PERMISSION_GRANTED
-                    viewModel.refreshAudioInputDevices()
-                }
-                Lifecycle.Event.ON_PAUSE -> {
-                    continuousFollowUpArmed = false
-                    sawContinuousTurnActivity = false
-                }
-                else -> Unit
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasMicPermission = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.RECORD_AUDIO
+                ) == PackageManager.PERMISSION_GRANTED
+                viewModel.refreshAudioInputDevices()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -141,7 +129,6 @@ fun MobApp(viewModel: MobViewModel) {
 
     val openSettingsAt: (SettingsSubPage?) -> Unit = remember(viewModel) {
         { subPage ->
-            continuousFollowUpArmed = false
             initialSettingsSubPage = subPage
             viewModel.openSettingsOverlay()
         }
@@ -160,24 +147,8 @@ fun MobApp(viewModel: MobViewModel) {
     ) { granted ->
         hasMicPermission = granted
         if (granted) {
-            viewModel.startVoiceListening(fromFloating = false)
+            viewModel.startVoiceListening()
         } else {
-            viewModel.onMicPermissionDenied()
-        }
-    }
-
-    val floatingAudioPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        hasMicPermission = granted
-        if (granted) {
-            if (latestUiState.floatingAssistant.listeningMode == FloatingListeningMode.CONTINUOUS) {
-                continuousFollowUpArmed = true
-                sawContinuousTurnActivity = false
-            }
-            viewModel.startVoiceListening(fromFloating = true)
-        } else {
-            continuousFollowUpArmed = false
             viewModel.onMicPermissionDenied()
         }
     }
@@ -208,7 +179,6 @@ fun MobApp(viewModel: MobViewModel) {
         {
             focusManager.clearFocus()
             triggerHaptic()
-            continuousFollowUpArmed = false
             if (latestUiState.overlayState == InteractionOverlayState.LISTENING) {
                 viewModel.stopListeningAndSubmit()
             } else {
@@ -218,85 +188,11 @@ fun MobApp(viewModel: MobViewModel) {
                 ) == PackageManager.PERMISSION_GRANTED
                 hasMicPermission = granted
                 if (granted) {
-                    viewModel.startVoiceListening(fromFloating = false)
+                    viewModel.startVoiceListening()
                 } else {
                     audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                 }
             }
-        }
-    }
-
-    val requestOrStartFloatingListening: () -> Unit = remember(
-        context,
-        focusManager,
-        viewModel,
-        floatingAudioPermissionLauncher,
-        triggerHaptic
-    ) {
-        {
-            focusManager.clearFocus()
-            triggerHaptic()
-            if (latestUiState.overlayState == InteractionOverlayState.LISTENING) {
-                viewModel.stopListeningAndSubmit()
-            } else {
-                val granted = ContextCompat.checkSelfPermission(
-                    context,
-                    Manifest.permission.RECORD_AUDIO
-                ) == PackageManager.PERMISSION_GRANTED
-                hasMicPermission = granted
-                if (granted) {
-                    if (latestUiState.floatingAssistant.listeningMode == FloatingListeningMode.CONTINUOUS) {
-                        continuousFollowUpArmed = true
-                        sawContinuousTurnActivity = false
-                    }
-                    viewModel.startVoiceListening(fromFloating = true)
-                } else {
-                    floatingAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                }
-            }
-        }
-    }
-
-    LaunchedEffect(
-        continuousFollowUpArmed,
-        uiState.isSending,
-        uiState.speechState.isListening,
-        uiState.voiceOutputState.isSpeaking,
-        uiState.overlayState,
-        uiState.errorMessage,
-        uiState.floatingAssistant.isMicMuted,
-        uiState.floatingAssistant.isDismissed,
-        uiState.floatingAssistant.listeningMode,
-        uiState.showSettingsOverlay,
-        uiState.destination,
-        hasMicPermission
-    ) {
-        if (!continuousFollowUpArmed) {
-            sawContinuousTurnActivity = false
-            return@LaunchedEffect
-        }
-        val invalid = uiState.floatingAssistant.isMicMuted ||
-            uiState.floatingAssistant.isDismissed ||
-            uiState.floatingAssistant.listeningMode != FloatingListeningMode.CONTINUOUS ||
-            !hasMicPermission ||
-            uiState.showSettingsOverlay ||
-            uiState.destination == MobDestination.HISTORY ||
-            uiState.errorMessage != null
-        if (invalid) {
-            continuousFollowUpArmed = false
-            sawContinuousTurnActivity = false
-            return@LaunchedEffect
-        }
-        val activeNow = uiState.isSending ||
-            uiState.speechState.isListening ||
-            uiState.voiceOutputState.isSpeaking ||
-            uiState.overlayState != InteractionOverlayState.NONE
-        if (activeNow) {
-            sawContinuousTurnActivity = true
-        } else if (sawContinuousTurnActivity) {
-            sawContinuousTurnActivity = false
-            delay(400L)
-            viewModel.startVoiceListening(fromFloating = true)
         }
     }
 
@@ -316,15 +212,13 @@ fun MobApp(viewModel: MobViewModel) {
         { viewModel.dismissError() }
     }
     val cancelActiveOverlay: () -> Unit = remember(viewModel) {
-        {
-            continuousFollowUpArmed = false
-            viewModel.cancelActiveOverlay()
-        }
+        { viewModel.cancelActiveOverlay() }
     }
 
-    LaunchedEffect(uiState.destination) {
+    val navBackStackEntry by navController.currentBackStackEntryAsState()
+    LaunchedEffect(uiState.destination, navBackStackEntry) {
+        val currentRoute = navBackStackEntry?.destination?.route ?: return@LaunchedEffect
         val targetRoute = uiState.destination.route
-        val currentRoute = navController.currentDestination?.route
         if (currentRoute != targetRoute) {
             navController.navigate(targetRoute) {
                 launchSingleTop = true
@@ -342,8 +236,7 @@ fun MobApp(viewModel: MobViewModel) {
     val showInputBar by remember {
         derivedStateOf {
             uiStateState.value.destination == MobDestination.CONVERSATION ||
-                (uiStateState.value.overlayState != InteractionOverlayState.NONE &&
-                    !uiStateState.value.floatingAssistant.floatingSessionActive)
+                uiStateState.value.overlayState != InteractionOverlayState.NONE
         }
     }
 
@@ -412,14 +305,6 @@ fun MobApp(viewModel: MobViewModel) {
                                         {
                                             triggerHaptic()
                                             openSettingsAt(null)
-                                        }
-                                    },
-                                    showReopenFloatingButton = uiState.floatingAssistant.isDismissed &&
-                                        !uiState.showSettingsOverlay,
-                                    onReopenFloatingClick = remember(viewModel, triggerHaptic) {
-                                        {
-                                            triggerHaptic()
-                                            viewModel.reopenFloatingAssistant()
                                         }
                                     }
                                 )
@@ -514,7 +399,7 @@ fun MobApp(viewModel: MobViewModel) {
                                                 }
                                             },
                                             onStartVoice = requestOrStartListening,
-                                            onContinueByVoice = requestOrStartFloatingListening,
+                                            onContinueByVoice = requestOrStartListening,
                                             onNewChat = remember(viewModel, triggerHaptic) {
                                                 {
                                                     triggerHaptic()
@@ -596,9 +481,7 @@ fun MobApp(viewModel: MobViewModel) {
                                     }
                                 }
 
-                                if (uiState.overlayState != InteractionOverlayState.NONE &&
-                                    !uiState.floatingAssistant.floatingSessionActive
-                                ) {
+                                if (uiState.overlayState != InteractionOverlayState.NONE) {
                                     InlineInteractionStateOverlay(
                                         overlayState = uiState.overlayState,
                                         speechState = uiState.speechState,
@@ -652,7 +535,7 @@ fun MobApp(viewModel: MobViewModel) {
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Text(
-                                                text = "${stringResource(R.string.floating_personal_voice_label)} · ",
+                                                text = "${stringResource(R.string.home_personal_voice)} · ",
                                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
                                                 color = MobTextSecondary
                                             )
@@ -667,89 +550,6 @@ fun MobApp(viewModel: MobViewModel) {
                             }
                         }
                     }
-                }
-
-                if (!uiState.showSettingsOverlay && !isHistorySubScreen && !showSplash) {
-                    val floatingBottomClearance = when {
-                        isWideScreen -> 24.dp
-                        showInputBar -> 186.dp
-                        else -> 96.dp
-                    }
-                    val latestReply = uiState.messages.lastOrNull { it.sender == MessageSender.MOB }?.content
-
-                    FloatingMobAssistantOverlay(
-                        floatingState = uiState.floatingAssistant,
-                        preferences = uiState.preferences,
-                        authState = uiState.authState,
-                        personalVoiceState = uiState.personalVoiceState,
-                        overlayState = uiState.overlayState,
-                        speechState = uiState.speechState,
-                        voiceOutputState = uiState.voiceOutputState,
-                        isSending = uiState.isSending,
-                        errorMessage = uiState.errorMessage,
-                        micPermissionDeniedBanner = uiState.micPermissionDeniedBanner,
-                        hasMicPermission = hasMicPermission,
-                        latestAssistantReply = latestReply,
-                        bottomClearance = floatingBottomClearance,
-                        voiceRmsFlow = viewModel.voiceRmsFlow,
-                        onExpand = {
-                            triggerHaptic()
-                            viewModel.expandFloatingAssistant()
-                        },
-                        onCollapse = viewModel::collapseFloatingAssistant,
-                        onDismiss = {
-                            continuousFollowUpArmed = false
-                            viewModel.dismissFloatingAssistant()
-                        },
-                        onToggleMicMute = {
-                            triggerHaptic()
-                            if (!latestUiState.floatingAssistant.isMicMuted) {
-                                continuousFollowUpArmed = false
-                            }
-                            viewModel.toggleFloatingMicMute()
-                        },
-                        onToggleAudioOutput = {
-                            triggerHaptic()
-                            viewModel.toggleFloatingAudioOutput()
-                        },
-                        onOpenSettings = {
-                            triggerHaptic()
-                            viewModel.openFloatingSettings()
-                        },
-                        onCloseSettings = viewModel::closeFloatingSettings,
-                        onOpenMicPicker = viewModel::openFloatingMicPicker,
-                        onCloseMicPicker = viewModel::closeFloatingMicPicker,
-                        onSelectMicDevice = viewModel::selectAudioInputDevice,
-                        onOpenVoicePicker = viewModel::openFloatingVoicePicker,
-                        onCloseVoicePicker = viewModel::closeFloatingVoicePicker,
-                        onSelectListeningMode = { mode ->
-                            if (mode != FloatingListeningMode.CONTINUOUS) {
-                                continuousFollowUpArmed = false
-                            }
-                            viewModel.setFloatingListeningMode(mode)
-                        },
-                        onSelectVoice = { voice ->
-                            viewModel.selectPersonalVoice(voice)
-                            viewModel.closeFloatingVoicePicker()
-                        },
-                        onResetDefaultVoice = {
-                            viewModel.resetToDefaultVoice()
-                            viewModel.closeFloatingVoicePicker()
-                        },
-                        onLoadVoiceCatalog = viewModel::loadVoiceCatalog,
-                        onOpenPersonalVoiceSetup = {
-                            viewModel.collapseFloatingAssistant()
-                            openSettingsAt(SettingsSubPage.PERSONAL_VOICE)
-                        },
-                        onTalkOrResume = requestOrStartFloatingListening,
-                        onFinishListening = viewModel::stopListeningAndSubmit,
-                        onInterruptSpeaking = {
-                            continuousFollowUpArmed = false
-                            viewModel.stopSpeaking()
-                        },
-                        onCancelThinking = cancelActiveOverlay,
-                        onDismissError = dismissError
-                    )
                 }
 
                 if (uiState.showSettingsOverlay) {

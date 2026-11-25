@@ -4,8 +4,21 @@ import android.content.Context
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Build
-import com.example.model.AudioInputDeviceOption
-import com.example.model.FloatingAudioDeviceKind
+
+enum class AudioDeviceKind {
+    PHONE_MIC,
+    BLUETOOTH,
+    WIRED_HEADSET,
+    USB
+}
+
+data class AudioInputDeviceOption(
+    val deviceId: Int?,
+    val title: String,
+    val subtitle: String,
+    val kind: AudioDeviceKind,
+    val isAvailable: Boolean = true
+)
 
 interface AudioInputDeviceSource {
     fun listAvailableInputs(): List<AudioInputDeviceOption>
@@ -17,7 +30,7 @@ object DefaultPhoneOnlyInputSource : AudioInputDeviceSource {
             deviceId = null,
             title = "Phone microphone",
             subtitle = "Built-in · Default",
-            kind = FloatingAudioDeviceKind.PHONE_MIC,
+            kind = AudioDeviceKind.PHONE_MIC,
             isAvailable = true
         )
     )
@@ -34,7 +47,7 @@ class AndroidAudioInputDeviceManager(
             deviceId = null,
             title = "Phone microphone",
             subtitle = "Built-in · Default",
-            kind = FloatingAudioDeviceKind.PHONE_MIC,
+            kind = AudioDeviceKind.PHONE_MIC,
             isAvailable = true
         )
 
@@ -74,7 +87,7 @@ class AndroidAudioInputDeviceManager(
                     deviceId = device.id,
                     title = rawName.ifBlank { "Bluetooth headset" },
                     subtitle = "Connected device · Bluetooth",
-                    kind = FloatingAudioDeviceKind.BLUETOOTH
+                    kind = AudioDeviceKind.BLUETOOTH
                 )
             }
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
@@ -83,7 +96,7 @@ class AndroidAudioInputDeviceManager(
                     deviceId = device.id,
                     title = rawName.ifBlank { "Bluetooth LE headset" },
                     subtitle = "Connected device · Bluetooth LE",
-                    kind = FloatingAudioDeviceKind.BLUETOOTH
+                    kind = AudioDeviceKind.BLUETOOTH
                 )
             }
             type == AudioDeviceInfo.TYPE_WIRED_HEADSET -> {
@@ -91,7 +104,7 @@ class AndroidAudioInputDeviceManager(
                     deviceId = device.id,
                     title = rawName.ifBlank { "Wired headset" },
                     subtitle = "Connected device · Wired",
-                    kind = FloatingAudioDeviceKind.WIRED_HEADSET
+                    kind = AudioDeviceKind.WIRED_HEADSET
                 )
             }
             type == AudioDeviceInfo.TYPE_USB_DEVICE ||
@@ -100,7 +113,7 @@ class AndroidAudioInputDeviceManager(
                     deviceId = device.id,
                     title = rawName.ifBlank { "USB microphone" },
                     subtitle = "Connected device · USB",
-                    kind = FloatingAudioDeviceKind.USB
+                    kind = AudioDeviceKind.USB
                 )
             }
             else -> null

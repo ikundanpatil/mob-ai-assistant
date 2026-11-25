@@ -5,6 +5,7 @@ import android.content.Intent
 import android.util.Log
 import com.example.BuildConfig
 import com.google.firebase.FirebaseApp
+import com.google.firebase.FirebaseOptions
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
 import com.google.firebase.appcheck.recaptcha.RecaptchaAppCheckProviderFactory
@@ -16,10 +17,56 @@ private const val DEBUG_STORE_PREFIX = "com.google.firebase.appcheck.debug.store
 private const val DEBUG_SECRET_KEY = "com.google.firebase.appcheck.debug.DEBUG_SECRET"
 private const val RECAPTCHA_SITE_KEY_RES = "recaptcha_site_key"
 
+private val firebaseInitLock = Any()
+
+/**
+ * Ensures the default [FirebaseApp] is initialized at most once when valid Firebase
+ * configuration resources (generated from `app/google-services.json`) are present.
+ *
+ * Returns `true` if a [FirebaseApp] instance is available, or `false` when configuration
+ * is missing—never throwing or creating duplicate instances.
+ */
+fun ensureFirebaseInitialized(context: Context): Boolean {
+    val appContext = context.applicationContext
+    return synchronized(firebaseInitLock) {
+        if (FirebaseApp.getApps(appContext).isNotEmpty()) {
+            return@synchronized true
+        }
+        val options = runCatching { FirebaseOptions.fromResource(appContext) }.getOrNull()
+        if (options == null) {
+            safeLogW(
+                "Firebase configuration is missing (app/google-services.json / google_app_id not found). " +
+                    "Firebase AI Logic and Google Sign-In will stay disabled until configured."
+            )
+            return@synchronized false
+        }
+        val app = runCatching {
+            if (FirebaseApp.getApps(appContext).isEmpty()) {
+                FirebaseApp.initializeApp(appContext, options)
+            } else {
+                FirebaseApp.getApps(appContext).firstOrNull()
+            }
+        }.onFailure { error ->
+            safeLogE("Failed to initialize default FirebaseApp.", error)
+        }.getOrNull()
+        app != null || FirebaseApp.getApps(appContext).isNotEmpty()
+    }
+}
+
+fun isFirebaseInitialized(context: Context? = null): Boolean {
+    if (context != null) {
+        val hasApps = runCatching { FirebaseApp.getApps(context.applicationContext).isNotEmpty() }
+            .getOrDefault(false)
+        if (hasApps) return true
+    }
+    return runCatching { FirebaseApp.getInstance() }.isSuccess
+}
+
 fun configureAppCheck(context: Context, intent: Intent?) {
     try {
-        if (FirebaseApp.getApps(context).isEmpty()) {
-            FirebaseApp.initializeApp(context)
+        if (!ensureFirebaseInitialized(context)) {
+            safeLogW("Skipping Firebase App Check initialization because FirebaseApp is not configured.")
+            return
         }
 
         if (BuildConfig.DEBUG) {
@@ -34,15 +81,15 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                 prefs.edit()
                     .putString(DEBUG_SECRET_KEY, debugToken)
                     .commit()
-                Log.d(TAG, "App Check debug secret configured successfully.")
+                safeLogD("App Check debug secret configured successfully.")
             } else {
-                Log.w(TAG, "No debug token found in Intent extra.")
+                safeLogW("No debug token found in Intent extra.")
             }
 
             FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
                 DebugAppCheckProviderFactory.getInstance()
             )
-            Log.d(TAG, "DebugAppCheckProviderFactory installed.")
+            safeLogD("DebugAppCheckProviderFactory installed.")
         } else {
             val resId = context.resources.getIdentifier(
                 RECAPTCHA_SITE_KEY_RES,
@@ -55,15 +102,37 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                     FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
                         RecaptchaAppCheckProviderFactory.getInstance(siteKey)
                     )
-                    Log.d(TAG, "RecaptchaAppCheckProviderFactory installed.")
+                    safeLogD("RecaptchaAppCheckProviderFactory installed.")
                 } else {
-                    Log.e(TAG, "recaptcha_site_key resource string is blank.")
+                    safeLogE("recaptcha_site_key resource string is blank.")
                 }
             } else {
-                Log.e(TAG, "recaptcha_site_key string resource not found in package.")
+                safeLogE("recaptcha_site_key string resource not found in package.")
             }
         }
     } catch (e: Exception) {
-        Log.e(TAG, "Failed to initialize Firebase App Check", e)
+        safeLogE("Failed to initialize Firebase App Check", e)
     }
 }
+
+private fun safeLogD(msg: String) {
+    try {
+        Log.d(TAG, msg)
+    } catch (_: Throwable) {
+    }
+}
+
+private fun safeLogW(msg: String) {
+    try {
+        Log.w(TAG, msg)
+    } catch (_: Throwable) {
+    }
+}
+
+private fun safeLogE(msg: String, error: Throwable? = null) {
+    try {
+        if (error != null) Log.e(TAG, msg, error) else Log.e(TAG, msg)
+    } catch (_: Throwable) {
+    }
+}
+

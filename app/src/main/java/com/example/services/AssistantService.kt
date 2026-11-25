@@ -1,6 +1,9 @@
 package com.example.services
 
+import android.content.Context
 import android.util.Log
+import com.example.ai.ensureFirebaseInitialized
+import com.example.ai.isFirebaseInitialized
 import com.example.backup.PureJsonCodec
 import com.example.model.ChatMessage
 import com.example.model.DeviceAction
@@ -16,12 +19,19 @@ import com.google.firebase.ai.type.generationConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
+import java.io.IOException
+import java.net.UnknownHostException
 
 data class AssistantResponse(
     val reply: String,
     val mode: InteractionMode,
     val action: DeviceAction? = null
 )
+
+class FirebaseNotConfiguredException(
+    message: String,
+    cause: Throwable? = null
+) : IllegalStateException(message, cause)
 
 /**
  * Service boundary for AI reasoning & command routing,
@@ -36,7 +46,27 @@ interface AssistantService {
     ): AssistantResponse
 }
 
-class FirebaseAssistantService : AssistantService {
+class FirebaseAssistantService internal constructor(
+    context: Context? = null,
+    private val firebaseAvailabilityChecker: () -> Boolean = {
+        val appCtx = context?.applicationContext
+        if (appCtx != null) {
+            ensureFirebaseInitialized(appCtx)
+        } else {
+            isFirebaseInitialized()
+        }
+    }
+) : AssistantService {
+
+    constructor(context: Context) : this(
+        context = context.applicationContext,
+        firebaseAvailabilityChecker = { ensureFirebaseInitialized(context.applicationContext) }
+    )
+
+    constructor() : this(
+        context = null,
+        firebaseAvailabilityChecker = { isFirebaseInitialized() }
+    )
 
     private val responseSchema = Schema.obj(
         properties = mapOf(
@@ -95,6 +125,11 @@ class FirebaseAssistantService : AssistantService {
         preferredMode: InteractionMode,
         language: MobLanguage
     ): AssistantResponse {
+        if (!firebaseAvailabilityChecker()) {
+            safeLogE("Firebase AI Logic unavailable: default FirebaseApp is not initialized (missing app/google-services.json).")
+            throw FirebaseNotConfiguredException(CLOUD_AI_UNCONFIGURED_MESSAGE)
+        }
+
         val recentHistory = history.takeLast(12).map { msg ->
             val role = if (msg.sender == MessageSender.USER) "user" else "model"
             content(role) { text(msg.content) }
@@ -121,16 +156,56 @@ class FirebaseAssistantService : AssistantService {
 
             parseStructuredResponse(rawJson)
         } catch (e: TimeoutCancellationException) {
-            Log.e(TAG, "Firebase AI request timed out", e)
+            safeLogE("Firebase AI request timed out", e)
             throw IllegalStateException("MOB took too long to respond. Please check your connection and try again.", e)
         } catch (e: CancellationException) {
             throw e
+        } catch (e: FirebaseNotConfiguredException) {
+            throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Firebase AI generation failed", e)
-            throw IllegalStateException(
-                e.localizedMessage ?: "Could not reach MOB right now. Please try again.",
-                e
-            )
+            safeLogE("Firebase AI generation failed", e)
+            throw IllegalStateException(mapUserFacingAiError(e), e)
+        }
+    }
+
+    internal fun mapUserFacingAiError(error: Throwable): String {
+        val raw = buildString {
+            var cur: Throwable? = error
+            var depth = 0
+            while (cur != null && depth < 4) {
+                if (!cur.message.isNullOrBlank()) {
+                    append(cur.message).append(' ')
+                }
+                cur = cur.cause
+                depth++
+            }
+        }
+        return when {
+            raw.contains("FirebaseApp", ignoreCase = true) ||
+                raw.contains("initializeApp", ignoreCase = true) ||
+                raw.contains("google_app_id", ignoreCase = true) ||
+                raw.contains("API key", ignoreCase = true) ->
+                CLOUD_AI_UNCONFIGURED_MESSAGE
+
+            raw.contains("App Check", ignoreCase = true) ||
+                raw.contains("AppCheck", ignoreCase = true) ||
+                raw.contains("403", ignoreCase = true) ||
+                raw.contains("attestation", ignoreCase = true) ->
+                CLOUD_AI_APP_CHECK_MESSAGE
+
+            error is UnknownHostException ||
+                error is IOException ||
+                raw.contains("Unable to resolve host", ignoreCase = true) ||
+                raw.contains("network", ignoreCase = true) ->
+                "MOB couldn’t reach Cloud AI right now. Check your internet connection or turn off Cloud AI in Settings → Account & Privacy to use offline commands."
+
+            raw.contains("empty response", ignoreCase = true) ||
+                raw.contains("unexpected response format", ignoreCase = true) ||
+                raw.contains("empty message", ignoreCase = true) ->
+                error.message ?: "MOB couldn’t understand that response. Please try again."
+
+            else ->
+                "Cloud AI is temporarily unavailable right now. Please try again, or switch off Cloud AI in Settings → Account & Privacy to use offline commands."
         }
     }
 
@@ -191,8 +266,19 @@ class FirebaseAssistantService : AssistantService {
         )
     }
 
+    private fun safeLogE(message: String, throwable: Throwable? = null) {
+        try {
+            if (throwable != null) Log.e(TAG, message, throwable) else Log.e(TAG, message)
+        } catch (_: Throwable) {
+        }
+    }
+
     companion object {
         private const val TAG = "FirebaseAssistantSvc"
+        const val CLOUD_AI_UNCONFIGURED_MESSAGE =
+            "Cloud AI is unavailable because Firebase isn’t configured for this build (missing app/google-services.json). Turn off Cloud AI in Settings → Account & Privacy to use offline phone commands."
+        const val CLOUD_AI_APP_CHECK_MESSAGE =
+            "Cloud AI verification (Firebase App Check) is not active for this build. Check your Firebase App Check setup, or turn off Cloud AI in Settings → Account & Privacy for offline commands."
     }
 }
 

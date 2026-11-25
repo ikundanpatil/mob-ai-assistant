@@ -94,7 +94,7 @@ fun HomeScreen(
                 .fillMaxSize()
                 .widthIn(max = 680.dp)
                 .verticalScroll(rememberScrollState())
-                .padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 92.dp),
+                .padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 28.dp),
             horizontalAlignment = Alignment.Start
         ) {
             Text(

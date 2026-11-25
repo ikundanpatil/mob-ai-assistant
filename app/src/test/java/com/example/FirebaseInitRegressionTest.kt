@@ -1,0 +1,113 @@
+package com.example
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import com.example.ai.configureAppCheck
+import com.example.ai.ensureFirebaseInitialized
+import com.example.ai.isFirebaseInitialized
+import com.example.auth.FirebaseAuthManager
+import com.example.model.InteractionMode
+import com.example.model.MobLanguage
+import com.example.services.FirebaseAssistantService
+import com.example.services.FirebaseNotConfiguredException
+import com.example.services.VoiceGatewayClient
+import com.google.firebase.FirebaseApp
+import com.google.firebase.FirebaseOptions
+import kotlinx.coroutines.test.runTest
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class FirebaseInitRegressionTest {
+
+    @After
+    fun cleanUpFirebaseApps() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        FirebaseApp.getApps(context).toList().forEach { app ->
+            runCatching { app.delete() }
+        }
+    }
+
+    @Test
+    fun `missing google-services config prevents crash in init AppCheck Auth and AI`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        FirebaseApp.getApps(context).toList().forEach { it.delete() }
+
+        assertFalse(ensureFirebaseInitialized(context))
+        assertFalse(isFirebaseInitialized(context))
+
+        // AppCheck must exit cleanly without crashing
+        configureAppCheck(context, null)
+        assertFalse(isFirebaseInitialized(context))
+
+        // Auth manager marks Firebase unconfigured and avoids raw exception messages
+        val authManager = FirebaseAuthManager(context)
+        assertFalse(authManager.authState.value.isConfigured)
+        authManager.attemptSilentSignIn()
+        assertNull(authManager.authState.value.errorMessage)
+        authManager.signInWithGoogle(context)
+        val authError = authManager.authState.value.errorMessage.orEmpty()
+        assertTrue(authError.contains("google-services.json"))
+        assertFalse(authError.contains("Default FirebaseApp is not initialized"))
+
+        // VoiceGatewayClient token fetch safely returns null when unconfigured
+        assertNull(VoiceGatewayClient.fetchFirebaseAppCheckToken(forceRefresh = false))
+
+        // FirebaseAssistantService fails cleanly with plain-language FirebaseNotConfiguredException
+        val assistant = FirebaseAssistantService(context)
+        try {
+            assistant.sendMessage(
+                userMessage = "Hello MOB",
+                history = emptyList(),
+                preferredMode = InteractionMode.AUTO,
+                language = MobLanguage.ENGLISH
+            )
+            fail("Expected FirebaseNotConfiguredException when google-services.json is missing")
+        } catch (e: FirebaseNotConfiguredException) {
+            val msg = e.message.orEmpty()
+            assertTrue(msg.contains("google-services.json"))
+            assertFalse(msg.contains("Default FirebaseApp is not initialized"))
+        }
+    }
+
+    @Test
+    fun `mapUserFacingAiError never exposes raw FirebaseApp SDK exception text`() {
+        val assistant = FirebaseAssistantService()
+        val mapped = assistant.mapUserFacingAiError(
+            IllegalStateException(
+                "Default FirebaseApp is not initialized in this process com.aistudio.mobassistant.vkpqzm. Make sure to call FirebaseApp.initializeApp(Context) first."
+            )
+        )
+        assertEquals(FirebaseAssistantService.CLOUD_AI_UNCONFIGURED_MESSAGE, mapped)
+        assertFalse(mapped.contains("Default FirebaseApp is not initialized"))
+    }
+
+    @Test
+    fun `when valid FirebaseOptions exist initialization runs once with zero duplicate instances`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        FirebaseApp.getApps(context).toList().forEach { it.delete() }
+
+        val options = FirebaseOptions.Builder()
+            .setApplicationId("1:1234567890:android:abcdef123456")
+            .setApiKey("test-only-dummy-key")
+            .setProjectId("mob-test-project")
+            .build()
+
+        FirebaseApp.initializeApp(context, options)
+
+        assertTrue(ensureFirebaseInitialized(context))
+        assertTrue(ensureFirebaseInitialized(context))
+        assertTrue(isFirebaseInitialized(context))
+        configureAppCheck(context, null)
+        assertEquals(1, FirebaseApp.getApps(context).size)
+    }
+}

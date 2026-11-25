@@ -283,6 +283,8 @@ class Stage44Batch1RegressionTest {
 
     @Test
     fun `C2 MainActivity configuration change retains ViewModel and preserves active staged voice samples and singletons`() {
+        val wasChoreographerPaused = org.robolectric.shadows.ShadowChoreographer.isPaused()
+        org.robolectric.shadows.ShadowChoreographer.setPaused(true)
         val container = MobAppContainer.from(context)
         val tempDir = File(context.cacheDir, VoiceSampleValidator.TEMP_DIR_NAME).apply { mkdirs() }
         val stagedFile = File(tempDir, "${VoiceSampleValidator.TEMP_FILE_PREFIX}retained.m4a").apply {
@@ -322,6 +324,7 @@ class Stage44Batch1RegressionTest {
             }
             controller.pause().stop().destroy()
             Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            org.robolectric.shadows.ShadowChoreographer.setPaused(wasChoreographerPaused)
         }
     }
 

@@ -19,7 +19,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -43,7 +42,6 @@ import com.example.R
 import com.example.ui.theme.MobAccentLavender
 import com.example.ui.theme.MobBackgroundBlack
 import com.example.ui.theme.MobDivider
-import com.example.ui.theme.MobNavIndicator
 import com.example.ui.theme.MobSurface
 import com.example.ui.theme.MobTextPrimary
 
@@ -51,9 +49,7 @@ import com.example.ui.theme.MobTextPrimary
 fun MobNavbar(
     onLogoClick: () -> Unit,
     onSettingsClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    showReopenFloatingButton: Boolean = false,
-    onReopenFloatingClick: () -> Unit = {}
+    modifier: Modifier = Modifier
 ) {
     Row(
         modifier = modifier
@@ -90,62 +86,29 @@ fun MobNavbar(
             )
         }
 
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        Box(
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .size(48.dp)
+                .clip(CircleShape)
+                .clickable(onClick = onSettingsClick)
+                .testTag("settings_button"),
+            contentAlignment = Alignment.Center
         ) {
-            if (showReopenFloatingButton) {
-                Box(
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onReopenFloatingClick)
-                        .testTag("reopen_floating_assistant_button"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(42.dp)
-                            .clip(CircleShape)
-                            .background(MobNavIndicator)
-                            .border(1.dp, MobAccentLavender.copy(alpha = 0.45f), CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.GraphicEq,
-                            contentDescription = stringResource(R.string.cd_floating_reopen),
-                            tint = MobAccentLavender,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-            }
-
             Box(
                 modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .size(48.dp)
+                    .size(42.dp)
                     .clip(CircleShape)
-                    .clickable(onClick = onSettingsClick)
-                    .testTag("settings_button"),
+                    .background(MobSurface)
+                    .border(1.dp, MobDivider, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(42.dp)
-                        .clip(CircleShape)
-                        .background(MobSurface)
-                        .border(1.dp, MobDivider, CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Settings,
-                        contentDescription = stringResource(R.string.cd_settings_button),
-                        tint = MobTextPrimary,
-                        modifier = Modifier.size(21.dp)
-                    )
-                }
+                Icon(
+                    imageVector = Icons.Outlined.Settings,
+                    contentDescription = stringResource(R.string.cd_settings_button),
+                    tint = MobTextPrimary,
+                    modifier = Modifier.size(21.dp)
+                )
             }
         }
     }
