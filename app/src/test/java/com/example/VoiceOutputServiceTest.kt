@@ -10,6 +10,7 @@ import com.example.services.AudioFilePlayerFactory
 import com.example.services.GatewayResult
 import com.example.services.HybridVoiceOutputService
 import com.example.services.NativeVoiceDelegate
+import com.example.services.PlaybackAudioFocusController
 import com.example.services.TextToSpeechEngine
 import com.example.services.TextToSpeechEngineFactory
 import com.example.services.TtsGatewayDelegate
@@ -502,6 +503,57 @@ class VoiceOutputServiceTest {
         service.release()
     }
 
+    @Test
+    fun `playback audio focus controller handles grant, denial during call, external loss, and completion abandon`() = runTest(testDispatcher) {
+        val cacheDir = tempFolder.newFolder("tts_cache_focus")
+        val native = FakeNativeVoiceDelegate()
+        val gateway = FakeTtsGatewayDelegate()
+        val playerFactory = RecordingAudioFilePlayerFactory()
+        val focusController = FakePlaybackAudioFocusController()
+        val service = HybridVoiceOutputService(
+            cacheDir = cacheDir,
+            nativeFallback = native,
+            ttsGateway = gateway,
+            audioPlayerFactory = playerFactory,
+            mainDispatcher = testDispatcher,
+            audioFocusController = focusController
+        )
+
+        // 1. Denied focus aborts playback cleanly without starting MediaPlayer or falling back to native TTS
+        focusController.allowGrant = false
+        service.speak("During call", TtsProviderMode.ELEVENLABS, "https://gw.example.com", "en-US", 0.95f)
+        advanceUntilIdle()
+        assertFalse(service.outputState.value.isSpeaking)
+        assertTrue(playerFactory.createdPlayers.isEmpty())
+        assertTrue(native.spokenTexts.isEmpty())
+
+        // 2. Granted focus + completion abandons focus
+        focusController.allowGrant = true
+        service.speak("Hello world", TtsProviderMode.ELEVENLABS, "https://gw.example.com", "en-US", 0.95f)
+        advanceUntilIdle()
+        assertTrue(focusController.isCurrentlyFocused)
+        assertEquals(1, playerFactory.createdPlayers.size)
+        playerFactory.createdPlayers[0].triggerPrepared()
+        assertTrue(service.outputState.value.isSpeaking)
+        playerFactory.createdPlayers[0].triggerCompletion()
+        assertFalse(service.outputState.value.isSpeaking)
+        assertFalse(focusController.isCurrentlyFocused)
+        assertEquals(1, focusController.abandonCount)
+
+        // 3. External focus loss during active playback stops player and clears speaking state
+        service.speak("Another reply", TtsProviderMode.ELEVENLABS, "https://gw.example.com", "en-US", 0.95f)
+        advanceUntilIdle()
+        playerFactory.createdPlayers[1].triggerPrepared()
+        assertTrue(focusController.isCurrentlyFocused)
+        focusController.simulateFocusLoss()
+        advanceUntilIdle()
+        assertFalse(service.outputState.value.isSpeaking)
+        assertTrue(playerFactory.createdPlayers[1].released)
+        assertFalse(focusController.isCurrentlyFocused)
+
+        service.release()
+    }
+
     private class FakeNativeVoiceDelegate : NativeVoiceDelegate {
         private val _outputState = MutableStateFlow(VoiceOutputState())
         override val outputState: StateFlow<VoiceOutputState> = _outputState.asStateFlow()
@@ -654,5 +706,41 @@ class VoiceOutputServiceTest {
         }
         override fun stop(): Int = TextToSpeech.SUCCESS
         override fun shutdown() = Unit
+    }
+
+    private class FakePlaybackAudioFocusController : PlaybackAudioFocusController {
+        var allowGrant = true
+        var abandonCount = 0
+        var isCurrentlyFocused = false
+        private var lossCb: (() -> Unit)? = null
+
+        override fun requestTransientDuckFocus(onFocusLost: () -> Unit): Boolean {
+            return if (allowGrant) {
+                isCurrentlyFocused = true
+                lossCb = onFocusLost
+                true
+            } else {
+                isCurrentlyFocused = false
+                lossCb = null
+                false
+            }
+        }
+
+        override fun abandonFocus() {
+            if (isCurrentlyFocused) {
+                isCurrentlyFocused = false
+                lossCb = null
+                abandonCount++
+            }
+        }
+
+        fun simulateFocusLoss() {
+            if (isCurrentlyFocused) {
+                isCurrentlyFocused = false
+                val cb = lossCb
+                lossCb = null
+                cb?.invoke()
+            }
+        }
     }
 }

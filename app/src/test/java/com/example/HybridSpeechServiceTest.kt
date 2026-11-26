@@ -9,11 +9,14 @@ import com.example.services.SpeechState
 import com.example.services.SttTokenGateway
 import com.example.services.SttTokenPayload
 import com.example.model.SttProviderMode
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -425,6 +428,90 @@ class HybridSpeechServiceTest {
         assertEquals(0, native.startCalls)
 
         service.release()
+    }
+
+    @Test
+    fun `cancelAndAwaitRelease waits for off-Main AudioRecord release before subsequent capture starts`() {
+        val mainExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+            Thread(r, "hybrid-teardown-test-main").apply { isDaemon = true }
+        }
+        val ioExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+            Thread(r, "hybrid-teardown-test-io").apply { isDaemon = true }
+        }
+        val localMainDispatcher = mainExecutor.asCoroutineDispatcher()
+        val ioDispatcher = ioExecutor.asCoroutineDispatcher()
+        Dispatchers.setMain(localMainDispatcher)
+        try {
+            kotlinx.coroutines.runBlocking {
+                val events = java.util.Collections.synchronizedList(mutableListOf<String>())
+                val releaseGate = CountDownLatch(1)
+                val releaseStarted = CountDownLatch(1)
+                val socket = FakeWebSocket()
+                val firstCapture = object : PcmAudioCapture {
+                    override val isInitialized: Boolean = true
+                    override val isRecording: Boolean = true
+                    override fun startRecording() = Unit
+                    override fun read(buffer: ShortArray, offsetInShorts: Int, sizeInShorts: Int): Int = -1
+                    override fun stopAndRelease() {
+                        events.add("first_release_started")
+                        releaseStarted.countDown()
+                        releaseGate.await(2, TimeUnit.SECONDS)
+                        events.add("first_release_finished")
+                    }
+                }
+                val native = RecordingNativeSpeechDelegate()
+                val gateway = FakeSttTokenGateway(validUrl = true, socket = socket)
+                val service = HybridSpeechService(
+                    nativeFallback = native,
+                    tokenGateway = gateway,
+                    audioCaptureFactory = PcmAudioCaptureFactory {
+                        events.add("capture_created")
+                        firstCapture
+                    },
+                    mainDispatcher = localMainDispatcher,
+                    ioDispatcher = ioDispatcher
+                )
+
+                service.startListening(SttProviderMode.AUTO, "https://gw.example.com", "en-US") {}
+                var attempts = 0
+                while (gateway.lastListener == null && attempts < 100) {
+                    kotlinx.coroutines.delay(20L)
+                    attempts++
+                }
+                val listener = requireNotNull(gateway.lastListener)
+                listener.onOpen(socket, dummyResponse())
+                kotlinx.coroutines.delay(50L)
+
+                val awaitDone = java.util.concurrent.atomic.AtomicBoolean(false)
+                val awaitJob = CoroutineScope(localMainDispatcher).launch {
+                    service.cancelAndAwaitRelease()
+                    awaitDone.set(true)
+                    events.add("await_release_returned")
+                }
+
+                assertTrue(releaseStarted.await(2, TimeUnit.SECONDS))
+                kotlinx.coroutines.delay(40L)
+                assertFalse("cancelAndAwaitRelease must suspend until AudioRecord.stopAndRelease finishes", awaitDone.get())
+
+                releaseGate.countDown()
+                kotlinx.coroutines.withTimeout(2_000L) {
+                    while (!awaitDone.get()) {
+                        kotlinx.coroutines.delay(10L)
+                    }
+                }
+                awaitJob.join()
+
+                val releaseFinishIdx = events.indexOf("first_release_finished")
+                val awaitReturnIdx = events.indexOf("await_release_returned")
+                assertTrue("Expected release to complete before cancelAndAwaitRelease returns: $events", releaseFinishIdx in 0 until awaitReturnIdx)
+
+                service.release()
+            }
+        } finally {
+            Dispatchers.setMain(testDispatcher)
+            mainExecutor.shutdownNow()
+            ioExecutor.shutdownNow()
+        }
     }
 
     private fun dummyResponse(): Response = Response.Builder()

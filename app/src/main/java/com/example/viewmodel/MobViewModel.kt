@@ -537,6 +537,7 @@ class MobViewModel(
     fun startVoiceListening() {
         if (isSendingFlow.value) return
         voiceOutputService.stop()
+        voiceSampleSource.stopSamplePlayback()
         errorMessageFlow.value = null
         micDeniedBannerFlow.value = false
         speechService.clearError()
@@ -549,6 +550,25 @@ class MobViewModel(
         val prefs = uiState.value.preferences
         val effectiveStt = NetworkPrivacyBoundary.effectiveSttProvider(prefs)
         val effectiveGatewayUrl = if (prefs.cloudVoiceConsent) prefs.voiceGatewayUrl else ""
+
+        if (voiceSampleSource.recordingState.value.isRecording) {
+            viewModelScope.launch {
+                voiceSampleSource.cancelRecording()
+                if (overlayStateFlow.value != InteractionOverlayState.LISTENING || isSendingFlow.value) {
+                    return@launch
+                }
+                speechService.startListening(
+                    providerMode = effectiveStt,
+                    gatewayUrl = effectiveGatewayUrl,
+                    languageTag = prefs.language.localeTag
+                ) { recognizedText ->
+                    if (recognizedText.isNotBlank()) {
+                        submitQuery(recognizedText)
+                    }
+                }
+            }
+            return
+        }
 
         speechService.startListening(
             providerMode = effectiveStt,
@@ -1068,6 +1088,7 @@ class MobViewModel(
                 )
                 return@launch
             }
+            stopActiveCaptureForPlayback()
             voiceOutputService.previewVoice(
                 voice = voice,
                 gatewayUrl = prefs.voiceGatewayUrl,
@@ -1142,12 +1163,15 @@ class MobViewModel(
         if (voiceCloningDraftFlow.value.isUploading) return
 
         // Release any active mic/playback owners before capturing a voice sample.
-        speechService.cancel()
+        if (overlayStateFlow.value == InteractionOverlayState.LISTENING) {
+            overlayStateFlow.value = InteractionOverlayState.NONE
+        }
         voiceOutputService.stop()
         voiceSampleSource.stopSamplePlayback()
         voiceSampleSource.clearSamplePlaybackError()
 
         viewModelScope.launch {
+            speechService.cancelAndAwaitRelease()
             val previousSample = voiceCloningDraftFlow.value.stagedSample
             if (previousSample != null) {
                 voiceSampleSource.deleteSampleFile(previousSample.file)
@@ -1229,11 +1253,16 @@ class MobViewModel(
             )
             return
         }
-        speechService.cancel()
+        if (overlayStateFlow.value == InteractionOverlayState.LISTENING) {
+            overlayStateFlow.value = InteractionOverlayState.NONE
+        }
         voiceOutputService.stop()
         voiceSampleSource.clearSamplePlaybackError()
         voiceCloningDraftFlow.value = draft.copy(errorMessage = null)
-        voiceSampleSource.startSamplePlayback(sample.file)
+        viewModelScope.launch {
+            speechService.cancelAndAwaitRelease()
+            voiceSampleSource.startSamplePlayback(sample.file)
+        }
     }
 
     fun stopStagedVoiceSamplePlayback() {
@@ -1534,6 +1563,7 @@ class MobViewModel(
     }
 
     fun speakMessage(text: String, messageId: String? = null) {
+        stopActiveCaptureForPlayback()
         val prefs = uiState.value.preferences
         val auth = authSessionProvider.authState.value
         val effectiveTts = NetworkPrivacyBoundary.effectiveTtsProvider(prefs)
@@ -1551,6 +1581,7 @@ class MobViewModel(
     }
 
     fun repeatLastSpoken(fallbackText: String? = null, messageId: String? = null) {
+        stopActiveCaptureForPlayback()
         val prefs = uiState.value.preferences
         val auth = authSessionProvider.authState.value
         val effectiveTts = NetworkPrivacyBoundary.effectiveTtsProvider(prefs)
@@ -1576,6 +1607,33 @@ class MobViewModel(
 
     fun stopSpeaking() {
         voiceOutputService.stop()
+    }
+
+    fun onAppBackgrounded() {
+        if (overlayStateFlow.value == InteractionOverlayState.LISTENING) {
+            overlayStateFlow.value = InteractionOverlayState.NONE
+        }
+        speechService.cancel()
+        voiceOutputService.stop()
+        voiceSampleSource.stopSamplePlayback()
+        if (voiceSampleSource.recordingState.value.isRecording) {
+            viewModelScope.launch {
+                voiceSampleSource.cancelRecording()
+            }
+        }
+    }
+
+    private fun stopActiveCaptureForPlayback() {
+        if (overlayStateFlow.value == InteractionOverlayState.LISTENING) {
+            overlayStateFlow.value = InteractionOverlayState.NONE
+        }
+        speechService.cancel()
+        voiceSampleSource.stopSamplePlayback()
+        if (voiceSampleSource.recordingState.value.isRecording) {
+            viewModelScope.launch {
+                voiceSampleSource.cancelRecording()
+            }
+        }
     }
 
     private fun resolveActiveVoiceId(

@@ -70,6 +70,9 @@ interface SpeechService {
     fun setPreferredInputDevice(deviceId: Int?) {}
     fun stopListening()
     fun cancel()
+    suspend fun cancelAndAwaitRelease() {
+        cancel()
+    }
     fun clearError()
     fun release()
 }
@@ -261,8 +264,17 @@ private class AndroidSpeechRecognizerAdapter(
     override fun destroy() = recognizer.destroy()
 }
 
+internal enum class SpeechFocusTarget {
+    IN_PROCESS_AUDIO_CAPTURE,
+    SYSTEM_SPEECH_RECOGNIZER
+}
+
 internal interface SpeechAudioFocusController {
     fun requestFocus(onFocusLost: () -> Unit): Boolean
+    fun requestFocus(target: SpeechFocusTarget, onFocusLost: () -> Unit): Boolean =
+        requestFocus(onFocusLost)
+    fun prepareForExternalRecognizer() {}
+    fun isExternalCallActive(): Boolean = false
     fun abandonFocus()
 }
 
@@ -281,8 +293,41 @@ internal class AndroidSpeechAudioFocusController(
     private var legacyListener: AudioManager.OnAudioFocusChangeListener? = null
     private var focusRequest: Any? = null // AudioFocusRequest on API 26+
 
-    override fun requestFocus(onFocusLost: () -> Unit): Boolean {
-        val am = audioManager ?: return true
+    override fun isExternalCallActive(): Boolean {
+        val am = audioManager ?: return false
+        val mode = try {
+            am.mode
+        } catch (_: Throwable) {
+            AudioManager.MODE_NORMAL
+        }
+        return mode == AudioManager.MODE_IN_CALL ||
+            mode == AudioManager.MODE_IN_COMMUNICATION
+    }
+
+    override fun requestFocus(onFocusLost: () -> Unit): Boolean =
+        requestFocus(SpeechFocusTarget.IN_PROCESS_AUDIO_CAPTURE, onFocusLost)
+
+    override fun requestFocus(target: SpeechFocusTarget, onFocusLost: () -> Unit): Boolean {
+        val am = audioManager
+        if (isExternalCallActive()) {
+            abandonFocus()
+            return false
+        }
+        if (target == SpeechFocusTarget.SYSTEM_SPEECH_RECOGNIZER) {
+            // Android's system RecognitionService requests its own transient audio focus in its
+            // separate process. Holding AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE here causes Android to
+            // immediately dispatch AUDIOFOCUS_LOSS_TRANSIENT back to MOB, self-cancelling STT.
+            if (am != null) {
+                synchronized(lock) {
+                    if (hasFocus) {
+                        abandonLocked(am)
+                    }
+                }
+            }
+            return true
+        }
+        if (am == null) return true
+
         val listener = AudioManager.OnAudioFocusChangeListener { focusChange ->
             if (focusChange == AudioManager.AUDIOFOCUS_LOSS ||
                 focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
@@ -343,6 +388,10 @@ internal class AndroidSpeechAudioFocusController(
                 false
             }
         }
+    }
+
+    override fun prepareForExternalRecognizer() {
+        abandonFocus()
     }
 
     override fun abandonFocus() {
@@ -455,7 +504,9 @@ class AndroidSpeechService internal constructor(
             }
 
             val token = sessionToken
-            val focusGranted = audioFocusController.requestFocus {
+            val focusGranted = audioFocusController.requestFocus(
+                SpeechFocusTarget.SYSTEM_SPEECH_RECOGNIZER
+            ) {
                 scope.launch {
                     if (token == sessionToken && onFinalCallback != null) {
                         stopFallbackJob?.cancel()
@@ -824,10 +875,13 @@ class HybridSpeechService internal constructor(
     private var sessionJob: Job? = null
     private var captureJob: Job? = null
     private var stopJob: Job? = null
+    private var activeTeardownJob: Job? = null
 
     private var activeSessionId: Long = 0L
     private var focusSessionId: Long = 0L
+    private var startRequestToken: Long = 0L
     private var hasAudioFocus: Boolean = false
+    private var isReleased: Boolean = false
     private var activeLanguageTag: String = "en-US"
     @Volatile
     private var preferredInputDeviceId: Int? = null
@@ -872,19 +926,79 @@ class HybridSpeechService internal constructor(
         languageTag: String,
         onFinalResult: (String) -> Unit
     ) {
-        val sessionId: Long
-        val focusToken: Long
         val trimmedUrl = gatewayUrl.trim()
         val hasValidGateway = tokenGateway.isValidGatewayUrl(trimmedUrl)
         val shouldTryElevenLabs = providerMode == SttProviderMode.AUTO && hasValidGateway
 
-        stopActiveEnginesInternal(clearUi = false)
+        val pendingTeardown = stopActiveEnginesInternal(clearUi = false)
+        val requestToken = synchronized(stateLock) {
+            if (isReleased) return
+            startRequestToken += 1L
+            startRequestToken
+        }
 
-        focusToken = synchronized(stateLock) {
+        if (pendingTeardown != null && pendingTeardown.isActive) {
+            _state.value = SpeechState(
+                isAvailable = isRecognitionAvailable(),
+                isListening = false,
+                activeEngineLabel = if (shouldTryElevenLabs) {
+                    "ElevenLabs Real-Time STT"
+                } else {
+                    "Android SpeechRecognizer"
+                }
+            )
+            sessionJob = scope.launch {
+                withContext(NonCancellable + ioDispatcher) {
+                    try {
+                        pendingTeardown.join()
+                    } catch (_: Throwable) {
+                    }
+                }
+                val canProceed = synchronized(stateLock) {
+                    !isReleased && startRequestToken == requestToken
+                }
+                if (!canProceed) return@launch
+                beginListeningSession(
+                    providerMode = providerMode,
+                    trimmedUrl = trimmedUrl,
+                    hasValidGateway = hasValidGateway,
+                    shouldTryElevenLabs = shouldTryElevenLabs,
+                    languageTag = languageTag,
+                    onFinalResult = onFinalResult
+                )
+            }
+            return
+        }
+
+        beginListeningSession(
+            providerMode = providerMode,
+            trimmedUrl = trimmedUrl,
+            hasValidGateway = hasValidGateway,
+            shouldTryElevenLabs = shouldTryElevenLabs,
+            languageTag = languageTag,
+            onFinalResult = onFinalResult
+        )
+    }
+
+    private fun beginListeningSession(
+        providerMode: SttProviderMode,
+        trimmedUrl: String,
+        hasValidGateway: Boolean,
+        shouldTryElevenLabs: Boolean,
+        languageTag: String,
+        onFinalResult: (String) -> Unit
+    ) {
+        val sessionId: Long
+        val focusToken = synchronized(stateLock) {
             focusSessionId += 1L
             focusSessionId
         }
-        val focusGranted = audioFocusController.requestFocus {
+        val focusTarget = if (shouldTryElevenLabs) {
+            SpeechFocusTarget.IN_PROCESS_AUDIO_CAPTURE
+        } else {
+            SpeechFocusTarget.SYSTEM_SPEECH_RECOGNIZER
+        }
+        val focusGranted = audioFocusController.requestFocus(focusTarget) {
             handleAudioFocusLost(focusToken)
         }
         if (!focusGranted) {
@@ -1273,7 +1387,8 @@ class HybridSpeechService internal constructor(
             usingNativeFallback = true
         }
 
-        // Single microphone owner: release AudioRecord and WebSocket off-Main BEFORE starting SpeechRecognizer
+        // Single microphone owner: release AudioRecord, WebSocket, and exclusive AudioManager
+        // focus off-Main BEFORE starting external system SpeechRecognizer.
         captureJob?.cancel()
         captureJob = null
         if (captureToRelease != null || socketToClose != null) {
@@ -1285,6 +1400,7 @@ class HybridSpeechService internal constructor(
                 }
             }
         }
+        audioFocusController.prepareForExternalRecognizer()
 
         if (callback != null) {
             nativeFallback.startWithPreservedPrefix(
@@ -1405,16 +1521,36 @@ class HybridSpeechService internal constructor(
         stopActiveEnginesInternal(clearUi = true)
     }
 
+    override suspend fun cancelAndAwaitRelease() {
+        val pendingTeardown = stopActiveEnginesInternal(clearUi = true)
+        if (pendingTeardown != null) {
+            withContext(NonCancellable + ioDispatcher) {
+                try {
+                    pendingTeardown.join()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+    }
+
     override fun clearError() {
         nativeFallback.clearError()
         _state.update { it.copy(errorMessage = null, statusNotice = null) }
     }
 
     override fun release() {
-        stopActiveEnginesInternal(clearUi = false)
+        synchronized(stateLock) {
+            isReleased = true
+        }
+        val pendingTeardown = stopActiveEnginesInternal(clearUi = false)
         nativeCollectorJob?.cancel()
         nativeFallback.release()
         scope.cancel()
+        if (pendingTeardown != null && pendingTeardown.isActive) {
+            pendingTeardown.invokeOnCompletion { teardownScope.cancel() }
+        } else {
+            teardownScope.cancel()
+        }
     }
 
     private fun handleAudioFocusLost(lostFocusToken: Long) {
@@ -1458,11 +1594,12 @@ class HybridSpeechService internal constructor(
         }
     }
 
-    private fun stopActiveEnginesInternal(clearUi: Boolean) {
+    private fun stopActiveEnginesInternal(clearUi: Boolean): Job? {
         sessionJob?.cancel()
         sessionJob = null
-        stopJob?.cancel()
+        val previousStopJob = stopJob
         stopJob = null
+        previousStopJob?.cancel()
         captureJob?.cancel()
         captureJob = null
 
@@ -1470,8 +1607,10 @@ class HybridSpeechService internal constructor(
         val socketToClose: WebSocket?
         val pendingCommit: CompletableDeferred<Unit>?
         val shouldAbandonFocus: Boolean
+        val previousTeardown: Job?
 
         synchronized(stateLock) {
+            startRequestToken += 1L
             activeSessionId += 1L
             activeCallback = null
             committedSegments.clear()
@@ -1486,17 +1625,37 @@ class HybridSpeechService internal constructor(
             socketToClose = activeWebSocket
             activeWebSocket = null
             shouldAbandonFocus = abandonAudioFocusLocked()
+            previousTeardown = activeTeardownJob
         }
 
         pendingCommit?.cancel()
-        if (captureToRelease != null || socketToClose != null) {
+        val teardownJob = if (
+            captureToRelease != null ||
+            socketToClose != null ||
+            previousStopJob?.isActive == true ||
+            previousTeardown?.isActive == true
+        ) {
             teardownScope.launch {
+                try {
+                    previousTeardown?.join()
+                } catch (_: Throwable) {
+                }
+                try {
+                    previousStopJob?.join()
+                } catch (_: Throwable) {
+                }
                 captureToRelease?.stopAndRelease()
                 try {
                     socketToClose?.close(1000, "Client cancelled")
                 } catch (_: Exception) {
                 }
+            }.also { launched ->
+                synchronized(stateLock) {
+                    activeTeardownJob = launched
+                }
             }
+        } else {
+            null
         }
         if (shouldAbandonFocus) {
             audioFocusController.abandonFocus()
@@ -1515,6 +1674,7 @@ class HybridSpeechService internal constructor(
                 )
             }
         }
+        return teardownJob
     }
 
     private fun isElevenLabsSessionActive(sessionId: Long): Boolean = synchronized(stateLock) {

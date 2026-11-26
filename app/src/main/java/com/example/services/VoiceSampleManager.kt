@@ -2,6 +2,9 @@ package com.example.services
 
 import android.content.ContentResolver
 import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
@@ -279,6 +282,229 @@ object NoOpVoiceSampleSource : VoiceSampleSource {
     override fun release() {}
 }
 
+internal interface SampleAudioFocusController {
+    fun requestRecordingFocus(onFocusLost: () -> Unit): Boolean
+    fun requestPlaybackFocus(onFocusLost: () -> Unit): Boolean
+    fun abandonRecordingFocus()
+    fun abandonPlaybackFocus()
+}
+
+internal object NoOpSampleAudioFocusController : SampleAudioFocusController {
+    override fun requestRecordingFocus(onFocusLost: () -> Unit): Boolean = true
+    override fun requestPlaybackFocus(onFocusLost: () -> Unit): Boolean = true
+    override fun abandonRecordingFocus() = Unit
+    override fun abandonPlaybackFocus() = Unit
+}
+
+internal class AndroidSampleAudioFocusController(
+    context: Context
+) : SampleAudioFocusController {
+    private val audioManager =
+        context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+
+    private val recLock = Any()
+    private var hasRecFocus = false
+    private var recLegacyListener: AudioManager.OnAudioFocusChangeListener? = null
+    private var recFocusRequest: Any? = null
+
+    private val playLock = Any()
+    private var hasPlayFocus = false
+    private var playLegacyListener: AudioManager.OnAudioFocusChangeListener? = null
+    private var playFocusRequest: Any? = null
+
+    private fun isExternalCallActive(am: AudioManager): Boolean {
+        val mode = try {
+            am.mode
+        } catch (_: Throwable) {
+            AudioManager.MODE_NORMAL
+        }
+        return mode == AudioManager.MODE_IN_CALL ||
+            mode == AudioManager.MODE_IN_COMMUNICATION
+    }
+
+    override fun requestRecordingFocus(onFocusLost: () -> Unit): Boolean {
+        val am = audioManager ?: return true
+        if (isExternalCallActive(am)) {
+            abandonRecordingFocus()
+            return false
+        }
+        val listener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+            if (focusChange == AudioManager.AUDIOFOCUS_LOSS ||
+                focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
+            ) {
+                val shouldNotify = synchronized(recLock) {
+                    if (hasRecFocus) {
+                        abandonRecLocked(am)
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (shouldNotify) {
+                    onFocusLost()
+                }
+            }
+        }
+        return synchronized(recLock) {
+            if (hasRecFocus) {
+                abandonRecLocked(am)
+            }
+            val result = try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                        .setAudioAttributes(
+                            AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                .build()
+                        )
+                        .setOnAudioFocusChangeListener(listener)
+                        .build()
+                    recFocusRequest = req
+                    recLegacyListener = listener
+                    am.requestAudioFocus(req)
+                } else {
+                    @Suppress("DEPRECATION")
+                    val legacyResult = am.requestAudioFocus(
+                        listener,
+                        AudioManager.STREAM_MUSIC,
+                        AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE
+                    )
+                    recLegacyListener = listener
+                    legacyResult
+                }
+            } catch (_: Throwable) {
+                AudioManager.AUDIOFOCUS_REQUEST_FAILED
+            }
+            if (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                hasRecFocus = true
+                true
+            } else {
+                hasRecFocus = false
+                recFocusRequest = null
+                recLegacyListener = null
+                false
+            }
+        }
+    }
+
+    override fun requestPlaybackFocus(onFocusLost: () -> Unit): Boolean {
+        val am = audioManager ?: return true
+        if (isExternalCallActive(am)) {
+            abandonPlaybackFocus()
+            return false
+        }
+        val listener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+            if (focusChange == AudioManager.AUDIOFOCUS_LOSS ||
+                focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
+            ) {
+                val shouldNotify = synchronized(playLock) {
+                    if (hasPlayFocus) {
+                        abandonPlayLocked(am)
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (shouldNotify) {
+                    onFocusLost()
+                }
+            }
+        }
+        return synchronized(playLock) {
+            if (hasPlayFocus) {
+                abandonPlayLocked(am)
+            }
+            val result = try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                        .setAudioAttributes(
+                            AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                .build()
+                        )
+                        .setOnAudioFocusChangeListener(listener)
+                        .build()
+                    playFocusRequest = req
+                    playLegacyListener = listener
+                    am.requestAudioFocus(req)
+                } else {
+                    @Suppress("DEPRECATION")
+                    val legacyResult = am.requestAudioFocus(
+                        listener,
+                        AudioManager.STREAM_MUSIC,
+                        AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+                    )
+                    playLegacyListener = listener
+                    legacyResult
+                }
+            } catch (_: Throwable) {
+                AudioManager.AUDIOFOCUS_REQUEST_FAILED
+            }
+            if (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                hasPlayFocus = true
+                true
+            } else {
+                hasPlayFocus = false
+                playFocusRequest = null
+                playLegacyListener = null
+                false
+            }
+        }
+    }
+
+    override fun abandonRecordingFocus() {
+        val am = audioManager ?: return
+        synchronized(recLock) {
+            if (hasRecFocus) abandonRecLocked(am)
+        }
+    }
+
+    override fun abandonPlaybackFocus() {
+        val am = audioManager ?: return
+        synchronized(playLock) {
+            if (hasPlayFocus) abandonPlayLocked(am)
+        }
+    }
+
+    private fun abandonRecLocked(am: AudioManager) {
+        hasRecFocus = false
+        val req = recFocusRequest
+        val listener = recLegacyListener
+        recFocusRequest = null
+        recLegacyListener = null
+        abandonCompat(am, req, listener)
+    }
+
+    private fun abandonPlayLocked(am: AudioManager) {
+        hasPlayFocus = false
+        val req = playFocusRequest
+        val listener = playLegacyListener
+        playFocusRequest = null
+        playLegacyListener = null
+        abandonCompat(am, req, listener)
+    }
+
+    private fun abandonCompat(
+        am: AudioManager,
+        req: Any?,
+        listener: AudioManager.OnAudioFocusChangeListener?
+    ) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if (req is AudioFocusRequest) {
+                    am.abandonAudioFocusRequest(req)
+                }
+            } else if (listener != null) {
+                @Suppress("DEPRECATION")
+                am.abandonAudioFocus(listener)
+            }
+        } catch (_: Throwable) {
+        }
+    }
+}
+
 /**
  * Manages temporary local audio samples for ElevenLabs voice cloning:
  * - Zero-permission SAF OpenDocument audio staging with strict MIME/size bounds
@@ -292,13 +518,15 @@ class AndroidVoiceSampleManager internal constructor(
     private val audioPlayerFactory: AudioFilePlayerFactory,
     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val nowMsProvider: () -> Long = { System.currentTimeMillis() }
+    private val nowMsProvider: () -> Long = { System.currentTimeMillis() },
+    private val audioFocusController: SampleAudioFocusController = NoOpSampleAudioFocusController
 ) : VoiceSampleSource {
 
     constructor(context: Context) : this(
         context = context.applicationContext,
         recorderFactory = AndroidSampleRecorderFactory(context.applicationContext),
-        audioPlayerFactory = AndroidAudioFilePlayerFactory()
+        audioPlayerFactory = AndroidAudioFilePlayerFactory(),
+        audioFocusController = AndroidSampleAudioFocusController(context.applicationContext)
     )
 
     private val appContext = context.applicationContext
@@ -339,16 +567,38 @@ class AndroidVoiceSampleManager internal constructor(
             )
             var createdRecorder: SampleRecorder? = null
             try {
-                val mr = recorderFactory.create()
-                createdRecorder = mr
                 val sessionId = synchronized(recorderLock) {
                     activeSessionId += 1L
                     lastAutoCompletedSessionId = -1L
                     lastAutoCompletedSample = null
-                    activeRecorder = mr
-                    activeRecordingFile = outFile
-                    recordingStartedAtMs = nowMsProvider()
                     activeSessionId
+                }
+                val focusGranted = audioFocusController.requestRecordingFocus {
+                    handleRecordingFocusLost(sessionId)
+                }
+                if (!focusGranted) {
+                    _recordingState.value = VoiceSampleRecordingState()
+                    return@withContext Result.failure(
+                        IllegalStateException("Recording unavailable while another app or call is using audio.")
+                    )
+                }
+
+                val mr = recorderFactory.create()
+                createdRecorder = mr
+                val stillAllocated = synchronized(recorderLock) {
+                    if (activeSessionId != sessionId) {
+                        false
+                    } else {
+                        activeRecorder = mr
+                        activeRecordingFile = outFile
+                        recordingStartedAtMs = nowMsProvider()
+                        true
+                    }
+                }
+                if (!stillAllocated) {
+                    mr.resetAndRelease()
+                    audioFocusController.abandonRecordingFocus()
+                    return@withContext Result.failure(IllegalStateException("Recording was cancelled."))
                 }
 
                 mr.configureAndStart(
@@ -373,6 +623,7 @@ class AndroidVoiceSampleManager internal constructor(
                     runCatching { mr.stop() }
                     mr.resetAndRelease()
                     deleteSampleFile(outFile)
+                    audioFocusController.abandonRecordingFocus()
                     return@withContext Result.failure(IllegalStateException("Recording was cancelled."))
                 }
 
@@ -391,6 +642,7 @@ class AndroidVoiceSampleManager internal constructor(
                 }
                 createdRecorder?.resetAndRelease()
                 deleteSampleFile(outFile)
+                audioFocusController.abandonRecordingFocus()
                 _recordingState.value = VoiceSampleRecordingState()
                 safeLogW("Failed to start voice sample recording", e)
                 Result.failure(
@@ -432,6 +684,7 @@ class AndroidVoiceSampleManager internal constructor(
         }
 
         _recordingState.value = VoiceSampleRecordingState()
+        audioFocusController.abandonRecordingFocus()
 
         if (claimed.alreadyCompleted != null) {
             return@withContext Result.success(claimed.alreadyCompleted)
@@ -496,6 +749,7 @@ class AndroidVoiceSampleManager internal constructor(
                 runCatching { mr.stop() }
                 mr.resetAndRelease()
             }
+            audioFocusController.abandonRecordingFocus()
             deleteSampleFile(file)
             deleteSampleFile(staleAutoFile)
         }
@@ -591,6 +845,22 @@ class AndroidVoiceSampleManager internal constructor(
             activeSamplePlayer = player
         }
         previousPlayer?.stopAndRelease()
+        val focusGranted = audioFocusController.requestPlaybackFocus {
+            handleSamplePlaybackFocusLost(currentSession)
+        }
+        if (!focusGranted) {
+            synchronized(playbackLock) {
+                if (activeSamplePlayer === player) {
+                    activeSamplePlayer = null
+                }
+            }
+            player.stopAndRelease()
+            _samplePlaybackState.value = SamplePlaybackState(
+                isPlaying = false,
+                errorMessage = "Sample playback paused while another app or call is using audio."
+            )
+            return
+        }
         _samplePlaybackState.value = SamplePlaybackState(isPlaying = false, errorMessage = null)
 
         try {
@@ -614,6 +884,7 @@ class AndroidVoiceSampleManager internal constructor(
                     }
                     player.stopAndRelease()
                     if (playbackSessionId == currentSession) {
+                        audioFocusController.abandonPlaybackFocus()
                         _samplePlaybackState.value = SamplePlaybackState(isPlaying = false, errorMessage = null)
                     }
                 },
@@ -626,6 +897,7 @@ class AndroidVoiceSampleManager internal constructor(
                     }
                     player.stopAndRelease()
                     if (playbackSessionId == currentSession) {
+                        audioFocusController.abandonPlaybackFocus()
                         _samplePlaybackState.value = SamplePlaybackState(
                             isPlaying = false,
                             errorMessage = "Unable to play this audio sample on your device."
@@ -642,6 +914,7 @@ class AndroidVoiceSampleManager internal constructor(
             }
             player.stopAndRelease()
             if (playbackSessionId == currentSession) {
+                audioFocusController.abandonPlaybackFocus()
                 _samplePlaybackState.value = SamplePlaybackState(
                     isPlaying = false,
                     errorMessage = "Unable to play this audio sample on your device."
@@ -658,7 +931,19 @@ class AndroidVoiceSampleManager internal constructor(
             activeSamplePlayer = null
         }
         playerToStop?.stopAndRelease()
+        audioFocusController.abandonPlaybackFocus()
         _samplePlaybackState.value = SamplePlaybackState(isPlaying = false, errorMessage = null)
+    }
+
+    private fun handleSamplePlaybackFocusLost(lostSessionId: Long) {
+        scope.launch {
+            val isSameSession = synchronized(playbackLock) {
+                playbackSessionId == lostSessionId
+            }
+            if (isSameSession) {
+                stopSamplePlayback()
+            }
+        }
     }
 
     override fun clearSamplePlaybackError() {
@@ -721,6 +1006,7 @@ class AndroidVoiceSampleManager internal constructor(
             runCatching { mr.stop() }
             mr.resetAndRelease()
         }
+        audioFocusController.abandonRecordingFocus()
         deleteSampleFile(file)
         deleteSampleFile(staleAutoFile)
         clearTempSamples(forceDeleteAll = true)
@@ -746,6 +1032,7 @@ class AndroidVoiceSampleManager internal constructor(
         timerJob?.cancel()
         timerJob = null
         _recordingState.value = VoiceSampleRecordingState(isRecording = false, elapsedMs = 0L)
+        audioFocusController.abandonRecordingFocus()
 
         scope.launch(ioDispatcher) {
             // Per Android MediaRecorder contract, native recording has already stopped when OnInfo fires;
@@ -814,6 +1101,7 @@ class AndroidVoiceSampleManager internal constructor(
         timerJob?.cancel()
         timerJob = null
         _recordingState.value = VoiceSampleRecordingState()
+        audioFocusController.abandonRecordingFocus()
 
         scope.launch(ioDispatcher) {
             claimedRecorder?.resetAndRelease()
@@ -821,6 +1109,40 @@ class AndroidVoiceSampleManager internal constructor(
             _events.tryEmit(
                 VoiceSampleEvent.RecordingFailed(
                     "Microphone recording was interrupted (error $what). Please try again."
+                )
+            )
+        }
+    }
+
+    private fun handleRecordingFocusLost(lostSessionId: Long) {
+        val claimedRecorder: SampleRecorder?
+        val claimedFile: File?
+        synchronized(recorderLock) {
+            if (activeSessionId != lostSessionId || activeRecorder == null) {
+                return
+            }
+            activeSessionId += 1L
+            claimedRecorder = activeRecorder
+            claimedFile = activeRecordingFile
+            activeRecorder = null
+            activeRecordingFile = null
+            lastAutoCompletedSample = null
+            lastAutoCompletedSessionId = -1L
+        }
+
+        timerJob?.cancel()
+        timerJob = null
+        _recordingState.value = VoiceSampleRecordingState()
+
+        scope.launch(ioDispatcher) {
+            if (claimedRecorder != null) {
+                runCatching { claimedRecorder.stop() }
+                claimedRecorder.resetAndRelease()
+            }
+            deleteSampleFile(claimedFile)
+            _events.tryEmit(
+                VoiceSampleEvent.RecordingFailed(
+                    "Recording paused because another app or call is using audio."
                 )
             )
         }

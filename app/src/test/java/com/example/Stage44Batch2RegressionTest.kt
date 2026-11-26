@@ -41,6 +41,7 @@ import com.example.services.PcmAudioCapture
 import com.example.services.PcmAudioCaptureFactory
 import com.example.services.SamplePlaybackState
 import com.example.services.SpeechAudioFocusController
+import com.example.services.SpeechFocusTarget
 import com.example.services.SpeechRecognizerAdapter
 import com.example.services.SpeechRecognizerAdapterFactory
 import com.example.services.SpeechService
@@ -634,6 +635,87 @@ class Stage44Batch2RegressionTest {
         hybrid.release()
     }
 
+    @Test
+    fun `H5 AudioFocus uses SYSTEM_SPEECH_RECOGNIZER for native STT and prepares external recognizer on ElevenLabs fallback`() = runTest(testDispatcher) {
+        val recognizer = FakeSpeechRecognizerAdapter()
+        val recognizerFactory = object : SpeechRecognizerAdapterFactory {
+            override fun isRecognitionAvailable(): Boolean = true
+            override fun create(): SpeechRecognizerAdapter = recognizer
+        }
+
+        // Direct native SpeechRecognizer start uses SYSTEM_SPEECH_RECOGNIZER target
+        val nativeFocus = FakeSpeechAudioFocusController()
+        val directNative = AndroidSpeechService(
+            recognizerFactory = recognizerFactory,
+            mainDispatcher = testDispatcher,
+            audioFocusController = nativeFocus
+        )
+        directNative.startListening(SttProviderMode.ANDROID_NATIVE, "", "en-US") {}
+        advanceUntilIdle()
+        assertEquals(listOf(SpeechFocusTarget.SYSTEM_SPEECH_RECOGNIZER), nativeFocus.requestedTargets)
+        directNative.release()
+
+        // HybridSpeechService: ANDROID_NATIVE -> SYSTEM_SPEECH_RECOGNIZER; ElevenLabs -> IN_PROCESS_AUDIO_CAPTURE -> prepareForExternalRecognizer() on fallback
+        val hybridFocus = FakeSpeechAudioFocusController()
+        val wrappedNative = AndroidSpeechService(
+            recognizerFactory = recognizerFactory,
+            mainDispatcher = testDispatcher,
+            audioFocusController = com.example.services.NoOpSpeechAudioFocusController
+        )
+        var lastListener: WebSocketListener? = null
+        val socket = object : WebSocket {
+            override fun request(): Request = Request.Builder().url("https://api.elevenlabs.io").build()
+            override fun queueSize(): Long = 0L
+            override fun send(text: String): Boolean = true
+            override fun send(bytes: ByteString): Boolean = true
+            override fun close(code: Int, reason: String?): Boolean = true
+            override fun cancel() = Unit
+        }
+        val capture = object : PcmAudioCapture {
+            override val isInitialized: Boolean = true
+            override val isRecording: Boolean = false
+            override fun startRecording() = Unit
+            override fun read(buffer: ShortArray, offsetInShorts: Int, sizeInShorts: Int): Int = -1
+            override fun stopAndRelease() = Unit
+        }
+        val gateway = object : SttTokenGateway {
+            override fun isValidGatewayUrl(rawUrl: String): Boolean = true
+            override suspend fun fetchElevenLabsSttToken(gatewayUrl: String, languageTag: String): GatewayResult<SttTokenPayload> =
+                GatewayResult.Success(SttTokenPayload("tok", "wss://api.elevenlabs.io/v1/speech-to-text/realtime?token=tok", Long.MAX_VALUE))
+            override fun openWebSocket(url: String, listener: WebSocketListener): WebSocket {
+                lastListener = listener
+                return socket
+            }
+        }
+        val hybrid = HybridSpeechService(
+            nativeFallback = wrappedNative,
+            tokenGateway = gateway,
+            audioCaptureFactory = { capture },
+            mainDispatcher = testDispatcher,
+            ioDispatcher = testDispatcher,
+            audioFocusController = hybridFocus
+        )
+
+        hybrid.startListening(SttProviderMode.ANDROID_NATIVE, "https://gw.example.com", "en-US") {}
+        advanceUntilIdle()
+        assertEquals(listOf(SpeechFocusTarget.SYSTEM_SPEECH_RECOGNIZER), hybridFocus.requestedTargets)
+        hybrid.cancel()
+
+        hybrid.startListening(SttProviderMode.AUTO, "https://gw.example.com", "en-US") {}
+        advanceUntilIdle()
+        assertEquals(
+            listOf(SpeechFocusTarget.SYSTEM_SPEECH_RECOGNIZER, SpeechFocusTarget.IN_PROCESS_AUDIO_CAPTURE),
+            hybridFocus.requestedTargets
+        )
+        assertEquals(0, hybridFocus.prepareExternalCalls)
+
+        lastListener?.onFailure(socket, RuntimeException("drop"), null)
+        advanceUntilIdle()
+        assertEquals(1, hybridFocus.prepareExternalCalls)
+
+        hybrid.release()
+    }
+
     // -------------------------------------------------------------------------
     // Helpers & Fakes
     // -------------------------------------------------------------------------
@@ -750,8 +832,19 @@ class Stage44Batch2RegressionTest {
         var allowGrant = true
         var requestCount = 0
         var abandonCount = 0
+        var prepareExternalCalls = 0
+        val requestedTargets = mutableListOf<SpeechFocusTarget>()
         var isCurrentlyFocused = false
         private var lossCallback: (() -> Unit)? = null
+
+        override fun requestFocus(target: SpeechFocusTarget, onFocusLost: () -> Unit): Boolean {
+            requestedTargets += target
+            return requestFocus(onFocusLost)
+        }
+
+        override fun prepareForExternalRecognizer() {
+            prepareExternalCalls++
+        }
 
         override fun requestFocus(onFocusLost: () -> Unit): Boolean {
             requestCount++

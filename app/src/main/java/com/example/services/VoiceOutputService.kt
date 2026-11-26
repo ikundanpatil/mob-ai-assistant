@@ -2,7 +2,10 @@ package com.example.services
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.MediaPlayer
+import android.os.Build
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
@@ -194,6 +197,133 @@ internal class AndroidAudioFilePlayerFactory : AudioFilePlayerFactory {
     override fun create(): AudioFilePlayer = AndroidAudioFilePlayer()
 }
 
+internal interface PlaybackAudioFocusController {
+    fun requestTransientDuckFocus(onFocusLost: () -> Unit): Boolean
+    fun abandonFocus()
+}
+
+internal object NoOpPlaybackAudioFocusController : PlaybackAudioFocusController {
+    override fun requestTransientDuckFocus(onFocusLost: () -> Unit): Boolean = true
+    override fun abandonFocus() = Unit
+}
+
+internal class AndroidPlaybackAudioFocusController(
+    context: Context
+) : PlaybackAudioFocusController {
+    private val audioManager =
+        context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private val lock = Any()
+    private var hasFocus = false
+    private var legacyListener: AudioManager.OnAudioFocusChangeListener? = null
+    private var focusRequest: Any? = null
+
+    private fun isExternalCallActive(am: AudioManager): Boolean {
+        val mode = try {
+            am.mode
+        } catch (_: Throwable) {
+            AudioManager.MODE_NORMAL
+        }
+        return mode == AudioManager.MODE_IN_CALL ||
+            mode == AudioManager.MODE_IN_COMMUNICATION
+    }
+
+    override fun requestTransientDuckFocus(onFocusLost: () -> Unit): Boolean {
+        val am = audioManager ?: return true
+        if (isExternalCallActive(am)) {
+            abandonFocus()
+            return false
+        }
+        val listener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+            if (focusChange == AudioManager.AUDIOFOCUS_LOSS ||
+                focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
+            ) {
+                val shouldNotify = synchronized(lock) {
+                    if (hasFocus) {
+                        abandonLocked(am)
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (shouldNotify) {
+                    onFocusLost()
+                }
+            }
+        }
+
+        return synchronized(lock) {
+            if (hasFocus) {
+                abandonLocked(am)
+            }
+            val result = try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                        .setAudioAttributes(
+                            AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                .build()
+                        )
+                        .setOnAudioFocusChangeListener(listener)
+                        .build()
+                    focusRequest = req
+                    legacyListener = listener
+                    am.requestAudioFocus(req)
+                } else {
+                    @Suppress("DEPRECATION")
+                    val legacyResult = am.requestAudioFocus(
+                        listener,
+                        AudioManager.STREAM_MUSIC,
+                        AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+                    )
+                    legacyListener = listener
+                    legacyResult
+                }
+            } catch (_: Throwable) {
+                AudioManager.AUDIOFOCUS_REQUEST_FAILED
+            }
+
+            if (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                hasFocus = true
+                true
+            } else {
+                hasFocus = false
+                focusRequest = null
+                legacyListener = null
+                false
+            }
+        }
+    }
+
+    override fun abandonFocus() {
+        val am = audioManager ?: return
+        synchronized(lock) {
+            if (hasFocus) {
+                abandonLocked(am)
+            }
+        }
+    }
+
+    private fun abandonLocked(am: AudioManager) {
+        hasFocus = false
+        val req = focusRequest
+        val listener = legacyListener
+        focusRequest = null
+        legacyListener = null
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if (req is AudioFocusRequest) {
+                    am.abandonAudioFocusRequest(req)
+                }
+            } else if (listener != null) {
+                @Suppress("DEPRECATION")
+                am.abandonAudioFocus(listener)
+            }
+        } catch (_: Throwable) {
+        }
+    }
+}
+
 private class AndroidAudioFilePlayer : AudioFilePlayer {
     private val lock = Any()
     private var mediaPlayer: MediaPlayer? = null
@@ -211,7 +341,7 @@ private class AndroidAudioFilePlayer : AudioFilePlayer {
             val player = MediaPlayer().apply {
                 setAudioAttributes(
                     AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
+                        .setUsage(AudioAttributes.USAGE_ASSISTANT)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build()
                 )
@@ -285,11 +415,21 @@ private class AndroidAudioFilePlayer : AudioFilePlayer {
 }
 
 class AndroidTtsService internal constructor(
-    engineFactory: TextToSpeechEngineFactory
+    engineFactory: TextToSpeechEngineFactory,
+    private val audioFocusController: PlaybackAudioFocusController = NoOpPlaybackAudioFocusController
 ) : NativeVoiceDelegate {
 
+    internal constructor(
+        context: Context,
+        audioFocusController: PlaybackAudioFocusController
+    ) : this(
+        engineFactory = AndroidTextToSpeechEngineFactory(context.applicationContext),
+        audioFocusController = audioFocusController
+    )
+
     constructor(context: Context) : this(
-        AndroidTextToSpeechEngineFactory(context.applicationContext)
+        context = context,
+        audioFocusController = AndroidPlaybackAudioFocusController(context.applicationContext)
     )
 
     private val _outputState = MutableStateFlow(VoiceOutputState())
@@ -333,6 +473,7 @@ class AndroidTtsService internal constructor(
                         if (utteranceId != null && utteranceId != activeUtteranceId) return
                         activeUtteranceId = null
                         activeMessageId = null
+                        audioFocusController.abandonFocus()
                         _outputState.update {
                             it.copy(isSpeaking = false, speakingMessageId = null)
                         }
@@ -343,6 +484,7 @@ class AndroidTtsService internal constructor(
                         if (utteranceId != null && utteranceId != activeUtteranceId) return
                         activeUtteranceId = null
                         activeMessageId = null
+                        audioFocusController.abandonFocus()
                         _outputState.update {
                             it.copy(
                                 isSpeaking = false,
@@ -356,6 +498,7 @@ class AndroidTtsService internal constructor(
                         if (utteranceId != null && utteranceId != activeUtteranceId) return
                         activeUtteranceId = null
                         activeMessageId = null
+                        audioFocusController.abandonFocus()
                         _outputState.update {
                             it.copy(
                                 isSpeaking = false,
@@ -447,6 +590,24 @@ class AndroidTtsService internal constructor(
             return
         }
         try {
+            val focusGranted = audioFocusController.requestTransientDuckFocus {
+                stop()
+            }
+            if (!focusGranted) {
+                activeUtteranceId = null
+                activeMessageId = null
+                _outputState.update {
+                    it.copy(
+                        isSpeaking = false,
+                        speakingMessageId = null,
+                        lastSpokenMessageId = lastMessageId,
+                        activeEngineLabel = "Android TextToSpeech",
+                        statusNotice = HybridVoiceOutputService.PLAYBACK_FOCUS_UNAVAILABLE_NOTICE,
+                        canRepeat = true
+                    )
+                }
+                return
+            }
             val utteranceId = UUID.randomUUID().toString()
             activeUtteranceId = utteranceId
             activeMessageId = messageId
@@ -467,6 +628,7 @@ class AndroidTtsService internal constructor(
             if (speakResult == TextToSpeech.ERROR) {
                 activeUtteranceId = null
                 activeMessageId = null
+                audioFocusController.abandonFocus()
                 _outputState.update {
                     it.copy(
                         isSpeaking = false,
@@ -478,6 +640,7 @@ class AndroidTtsService internal constructor(
         } catch (e: Exception) {
             activeUtteranceId = null
             activeMessageId = null
+            audioFocusController.abandonFocus()
             safeLogE("TTS speak failed", e)
             _outputState.update {
                 it.copy(
@@ -512,6 +675,7 @@ class AndroidTtsService internal constructor(
         } catch (e: Exception) {
             safeLogE("TTS stop failed", e)
         }
+        audioFocusController.abandonFocus()
         _outputState.update { it.copy(isSpeaking = false, speakingMessageId = null) }
     }
 
@@ -530,6 +694,7 @@ class AndroidTtsService internal constructor(
         } catch (e: Exception) {
             safeLogE("TTS release failed", e)
         }
+        audioFocusController.abandonFocus()
         tts = null
         _outputState.update { it.copy(isSpeaking = false, speakingMessageId = null) }
     }
@@ -575,7 +740,8 @@ class HybridVoiceOutputService internal constructor(
     private val audioPlayerFactory: AudioFilePlayerFactory,
     mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     private val cacheTtlMs: Long = DEFAULT_CACHE_TTL_MS,
-    private val currentTimeMsProvider: () -> Long = { System.currentTimeMillis() }
+    private val currentTimeMsProvider: () -> Long = { System.currentTimeMillis() },
+    private val audioFocusController: PlaybackAudioFocusController = NoOpPlaybackAudioFocusController
 ) : VoiceOutputService {
 
     constructor(
@@ -583,9 +749,13 @@ class HybridVoiceOutputService internal constructor(
         gatewayClient: VoiceGatewayClient
     ) : this(
         cacheDir = context.applicationContext.cacheDir,
-        nativeFallback = AndroidTtsService(context.applicationContext),
+        nativeFallback = AndroidTtsService(
+            context = context.applicationContext,
+            audioFocusController = NoOpPlaybackAudioFocusController
+        ),
         ttsGateway = VoiceGatewayTtsAdapter(gatewayClient),
-        audioPlayerFactory = AndroidAudioFilePlayerFactory()
+        audioPlayerFactory = AndroidAudioFilePlayerFactory(),
+        audioFocusController = AndroidPlaybackAudioFocusController(context.applicationContext)
     )
 
     private val scope = CoroutineScope(SupervisorJob() + mainDispatcher)
@@ -597,6 +767,7 @@ class HybridVoiceOutputService internal constructor(
     private var streamingJob: Job? = null
     private var activePlayer: AudioFilePlayer? = null
     private var usingNative = true
+    private var nativeUtteranceStarted = false
     private var playbackSessionId: Long = 0L
 
     private var lastRequest: TtsRequest? = null
@@ -609,6 +780,12 @@ class HybridVoiceOutputService internal constructor(
         nativeCollectorJob = scope.launch {
             nativeFallback.outputState.collect { nativeState ->
                 if (usingNative) {
+                    if (nativeState.isSpeaking) {
+                        nativeUtteranceStarted = true
+                    } else if (nativeUtteranceStarted || nativeState.errorMessage != null) {
+                        nativeUtteranceStarted = false
+                        audioFocusController.abandonFocus()
+                    }
                     _outputState.update { current ->
                         nativeState.copy(
                             speakingMessageId = if (nativeState.isSpeaking) {
@@ -1117,6 +1294,22 @@ class HybridVoiceOutputService internal constructor(
         messageId: String?
     ) {
         releaseActivePlayer()
+        val focusGranted = audioFocusController.requestTransientDuckFocus {
+            handleExternalFocusLoss(sessionId)
+        }
+        if (!focusGranted) {
+            if (sessionId == playbackSessionId) {
+                activeMessageId = null
+                _outputState.update {
+                    it.copy(
+                        isSpeaking = false,
+                        speakingMessageId = null,
+                        statusNotice = PLAYBACK_FOCUS_UNAVAILABLE_NOTICE
+                    )
+                }
+            }
+            return
+        }
         val engineLabel = if (providerMode == TtsProviderMode.FISH_AUDIO) {
             "Fish Audio Voice"
         } else {
@@ -1152,6 +1345,7 @@ class HybridVoiceOutputService internal constructor(
                     }
                     player.stopAndRelease()
                     if (sessionId == playbackSessionId) {
+                        audioFocusController.abandonFocus()
                         activeMessageId = null
                         _outputState.update {
                             it.copy(isSpeaking = false, speakingMessageId = null)
@@ -1201,6 +1395,23 @@ class HybridVoiceOutputService internal constructor(
         voice: VoiceProfile
     ) {
         releaseActivePlayer()
+        val focusGranted = audioFocusController.requestTransientDuckFocus {
+            handleExternalFocusLoss(sessionId)
+        }
+        if (!focusGranted) {
+            if (sessionId == playbackSessionId) {
+                _outputState.update {
+                    it.copy(
+                        isSpeaking = false,
+                        speakingMessageId = null,
+                        previewingVoiceId = null,
+                        previewErrorMessage = PLAYBACK_FOCUS_UNAVAILABLE_NOTICE,
+                        previewAuthError = false
+                    )
+                }
+            }
+            return
+        }
         val player = audioPlayerFactory.create()
         activePlayer = player
         try {
@@ -1228,6 +1439,7 @@ class HybridVoiceOutputService internal constructor(
                     }
                     player.stopAndRelease()
                     if (sessionId == playbackSessionId) {
+                        audioFocusController.abandonFocus()
                         _outputState.update {
                             it.copy(previewingVoiceId = null)
                         }
@@ -1240,6 +1452,7 @@ class HybridVoiceOutputService internal constructor(
                     }
                     player.stopAndRelease()
                     if (sessionId != playbackSessionId) return@startPlayback
+                    audioFocusController.abandonFocus()
                     invalidateCache()
                     _outputState.update {
                         it.copy(
@@ -1257,6 +1470,7 @@ class HybridVoiceOutputService internal constructor(
             }
             player.stopAndRelease()
             if (sessionId != playbackSessionId) return
+            audioFocusController.abandonFocus()
             invalidateCache()
             _outputState.update {
                 it.copy(
@@ -1277,7 +1491,28 @@ class HybridVoiceOutputService internal constructor(
         notice: String?
     ) {
         if (sessionId != playbackSessionId) return
+        val focusGranted = audioFocusController.requestTransientDuckFocus {
+            handleExternalFocusLoss(sessionId)
+        }
+        if (!focusGranted) {
+            usingNative = true
+            nativeUtteranceStarted = false
+            activeMessageId = null
+            _outputState.update {
+                it.copy(
+                    isSpeaking = false,
+                    speakingMessageId = null,
+                    lastSpokenMessageId = messageId ?: lastRequest?.messageId,
+                    activeEngineLabel = "Android TextToSpeech",
+                    statusNotice = notice ?: PLAYBACK_FOCUS_UNAVAILABLE_NOTICE,
+                    canRepeat = lastRequest != null || it.canRepeat,
+                    previewingVoiceId = null
+                )
+            }
+            return
+        }
         usingNative = true
+        nativeUtteranceStarted = false
         activeMessageId = messageId
         nativeFallback.speak(
             text = text,
@@ -1305,6 +1540,22 @@ class HybridVoiceOutputService internal constructor(
                 previewErrorMessage = it.previewErrorMessage,
                 previewAuthError = it.previewAuthError
             )
+        }
+    }
+
+    private fun handleExternalFocusLoss(lostSessionId: Long) {
+        scope.launch {
+            if (lostSessionId != playbackSessionId) return@launch
+            playbackSessionId += 1L
+            activeMessageId = null
+            stopActivePlaybackOnly()
+            _outputState.update {
+                it.copy(
+                    isSpeaking = false,
+                    speakingMessageId = null,
+                    previewingVoiceId = null
+                )
+            }
         }
     }
 
@@ -1371,8 +1622,10 @@ class HybridVoiceOutputService internal constructor(
     private fun stopActivePlaybackOnly() {
         streamingJob?.cancel()
         streamingJob = null
+        nativeUtteranceStarted = false
         releaseActivePlayer()
         nativeFallback.stop()
+        audioFocusController.abandonFocus()
     }
 
     private fun releaseActivePlayer() {
@@ -1479,5 +1732,7 @@ class HybridVoiceOutputService internal constructor(
         private const val LEGACY_CACHE_FILE_NAME = "mob_tts_playback.mp3"
         const val DEFAULT_CACHE_TTL_MS = 10 * 60 * 1000L
         internal const val PREVIEW_SAMPLE_TEXT = "Hi, I am MOB. Ready whenever you need a hand."
+        internal const val PLAYBACK_FOCUS_UNAVAILABLE_NOTICE =
+            "Speech playback paused while another app or call is using audio."
     }
 }

@@ -2,6 +2,7 @@ package com.example
 
 import android.content.Context
 import android.content.Intent
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Bundle
 import android.speech.RecognitionListener
@@ -26,6 +27,7 @@ import com.example.data.repository.PreferencesStore
 import com.example.data.security.LocalCryptoManager
 import com.example.model.ChatMessage
 import com.example.model.InteractionMode
+import com.example.model.InteractionOverlayState
 import com.example.model.MobLanguage
 import com.example.model.SpeechRateOption
 import com.example.model.SttProviderMode
@@ -33,6 +35,7 @@ import com.example.model.TextScaleOption
 import com.example.model.TtsProviderMode
 import com.example.model.UserPreferences
 import com.example.model.VoiceProfile
+import com.example.services.AndroidSpeechAudioFocusController
 import com.example.services.AndroidSpeechService
 import com.example.services.AndroidVoiceSampleManager
 import com.example.services.AssistantResponse
@@ -47,9 +50,11 @@ import com.example.services.NativeVoiceDelegate
 import com.example.services.PcmAudioCapture
 import com.example.services.PcmAudioCaptureFactory
 import com.example.services.RecordingLimitReason
+import com.example.services.SampleAudioFocusController
 import com.example.services.SamplePlaybackState
 import com.example.services.SampleRecorder
 import com.example.services.SampleRecorderFactory
+import com.example.services.SpeechFocusTarget
 import com.example.services.SpeechRecognizerAdapter
 import com.example.services.SpeechRecognizerAdapterFactory
 import com.example.services.SpeechService
@@ -113,6 +118,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import java.io.File
 
@@ -698,6 +704,249 @@ class VoiceRecordingStage43Test {
         liveService.release()
     }
 
+    @Test
+    fun `AndroidSpeechAudioFocusController skips AudioManager focus for system SpeechRecognizer, blocks calls, and abandons on handoff`() {
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val shadowAudioManager = Shadows.shadowOf(audioManager)
+        val controller = AndroidSpeechAudioFocusController(context)
+
+        // 1. System SpeechRecognizer target must NOT request exclusive AudioManager focus
+        audioManager.mode = AudioManager.MODE_NORMAL
+        shadowAudioManager.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+        var focusLostCalls = 0
+        assertTrue(controller.requestFocus(SpeechFocusTarget.SYSTEM_SPEECH_RECOGNIZER) { focusLostCalls++ })
+        assertNull(
+            "System SpeechRecognizer must own its focus in RecognitionService without MOB requesting AudioManager focus",
+            shadowAudioManager.getLastAudioFocusRequest()
+        )
+        assertEquals(0, focusLostCalls)
+
+        // 2. Active phone call mode blocks speech recognition
+        audioManager.mode = AudioManager.MODE_IN_CALL
+        assertTrue(controller.isExternalCallActive())
+        assertFalse(controller.requestFocus(SpeechFocusTarget.SYSTEM_SPEECH_RECOGNIZER) {})
+        assertFalse(controller.requestFocus(SpeechFocusTarget.IN_PROCESS_AUDIO_CAPTURE) {})
+
+        // 3. In-process PCM capture acquires AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE and prepareForExternalRecognizer abandons it
+        audioManager.mode = AudioManager.MODE_NORMAL
+        assertTrue(controller.requestFocus(SpeechFocusTarget.IN_PROCESS_AUDIO_CAPTURE) { focusLostCalls++ })
+        val capturedReq = shadowAudioManager.getLastAudioFocusRequest()
+        assertNotNull("In-process ElevenLabs PCM capture must acquire AudioFocusRequest", capturedReq)
+        assertEquals(
+            AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE,
+            capturedReq!!.audioFocusRequest.focusGain
+        )
+
+        // Duckable focus loss during speech capture does not trigger interruption
+        capturedReq.listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK)
+        assertEquals(0, focusLostCalls)
+
+        // Transient exclusive loss triggers interruption callback
+        capturedReq.listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+        assertEquals(1, focusLostCalls)
+
+        // Re-acquire and verify prepareForExternalRecognizer abandons focus cleanly before SpeechRecognizer starts
+        assertTrue(controller.requestFocus(SpeechFocusTarget.IN_PROCESS_AUDIO_CAPTURE) { focusLostCalls++ })
+        controller.prepareForExternalRecognizer()
+        assertNotNull(shadowAudioManager.getLastAbandonedAudioFocusRequest())
+    }
+
+    @Test
+    fun `AndroidVoiceSampleManager enforces audio focus on recording and playback and cleans temp file on external focus loss`() = runTest(testDispatcher) {
+        val fakeRecorder = FakeSampleRecorder()
+        val fakePlayer = FakeAudioFilePlayer()
+        val focusController = object : SampleAudioFocusController {
+            var allowRec = true
+            var allowPlay = true
+            var recAbandoned = 0
+            var playAbandoned = 0
+            var recLossCb: (() -> Unit)? = null
+            var playLossCb: (() -> Unit)? = null
+
+            override fun requestRecordingFocus(onFocusLost: () -> Unit): Boolean {
+                recLossCb = if (allowRec) onFocusLost else null
+                return allowRec
+            }
+            override fun requestPlaybackFocus(onFocusLost: () -> Unit): Boolean {
+                playLossCb = if (allowPlay) onFocusLost else null
+                return allowPlay
+            }
+            override fun abandonRecordingFocus() { recAbandoned++ }
+            override fun abandonPlaybackFocus() { playAbandoned++ }
+        }
+        val manager = AndroidVoiceSampleManager(
+            context = context,
+            recorderFactory = SampleRecorderFactory { fakeRecorder },
+            audioPlayerFactory = AudioFilePlayerFactory { fakePlayer },
+            mainDispatcher = testDispatcher,
+            ioDispatcher = testDispatcher,
+            audioFocusController = focusController
+        )
+
+        val events = mutableListOf<VoiceSampleEvent>()
+        val eventJob = launch { manager.events.collect { events += it } }
+
+        // Denied recording focus fails without creating MediaRecorder
+        focusController.allowRec = false
+        val deniedRes = manager.startRecording()
+        assertTrue(deniedRes.isFailure)
+        assertFalse(manager.recordingState.value.isRecording)
+
+        // Granted recording + external focus loss stops recorder, deletes temp file, emits RecordingFailed
+        focusController.allowRec = true
+        assertTrue(manager.startRecording().isSuccess)
+        val tempFile = fakeRecorder.lastOutputFile!!
+        tempFile.writeBytes(ByteArray(2048) { 0x22 })
+        focusController.recLossCb!!.invoke()
+        advanceUntilIdle()
+        assertFalse(manager.recordingState.value.isRecording)
+        assertFalse("Interrupted recording temp file must be deleted on focus loss", tempFile.exists())
+        assertTrue(events.lastOrNull() is VoiceSampleEvent.RecordingFailed)
+
+        // Denied sample playback focus aborts playback cleanly
+        val sampleFile = File(tempFolder.newFolder("sample_focus_play"), "clip.m4a").apply {
+            writeBytes(ByteArray(2048) { 0x11 })
+        }
+        focusController.allowPlay = false
+        manager.startSamplePlayback(sampleFile)
+        assertNull(fakePlayer.lastFile)
+        assertFalse(manager.samplePlaybackState.value.isPlaying)
+        assertNotNull(manager.samplePlaybackState.value.errorMessage)
+
+        // Granted sample playback + external focus loss stops playback and abandons playback focus
+        focusController.allowPlay = true
+        manager.startSamplePlayback(sampleFile)
+        fakePlayer.triggerPrepared()
+        assertTrue(manager.samplePlaybackState.value.isPlaying)
+        focusController.playLossCb!!.invoke()
+        advanceUntilIdle()
+        assertFalse(manager.samplePlaybackState.value.isPlaying)
+        assertTrue(focusController.playAbandoned >= 1)
+
+        eventJob.cancel()
+        manager.release()
+    }
+
+    @Test
+    fun `MobViewModel enforces single-owner audio exclusion and backgrounding releases audio without cancelling THINKING`() = runTest(testDispatcher) {
+        val prefs = Stage43PrefsStore()
+        prefs.setCloudAiConsent(true)
+        prefs.setCloudVoiceConsent(true)
+        prefs.setVoiceGatewayUrl("https://gw.example.com")
+
+        val events = mutableListOf<String>()
+        val sttReleaseGate = CompletableDeferred<Unit>()
+        val speech = object : SpeechService {
+            override val state: StateFlow<SpeechState> = MutableStateFlow(SpeechState())
+            var cancelCalls = 0
+            override fun isRecognitionAvailable(): Boolean = true
+            override fun startListening(providerMode: SttProviderMode, gatewayUrl: String, languageTag: String, onFinalResult: (String) -> Unit) {
+                events += "stt_start"
+            }
+            override fun stopListening() = Unit
+            override fun cancel() {
+                cancelCalls++
+                events += "stt_cancel"
+            }
+            override suspend fun cancelAndAwaitRelease() {
+                cancelCalls++
+                events += "stt_await_start"
+                sttReleaseGate.await()
+                events += "stt_await_done"
+            }
+            override fun clearError() = Unit
+            override fun release() = Unit
+        }
+        val tts = SpyVoiceOutputService()
+        val auth = Stage43AuthProvider("uid-owner-audio")
+        val baseSampleSource = ControllableVoiceSampleSource(tempFolder.newFolder("vm_audio_coord"))
+        val sampleSource = object : VoiceSampleSource by baseSampleSource {
+            override suspend fun startRecording(): Result<Unit> {
+                events += "sample_rec_start"
+                return baseSampleSource.startRecording()
+            }
+        }
+        val aiGate = CompletableDeferred<String>()
+        val assistant = object : AssistantService {
+            override suspend fun sendMessage(
+                userMessage: String,
+                history: List<ChatMessage>,
+                preferredMode: InteractionMode,
+                language: MobLanguage
+            ): AssistantResponse = AssistantResponse(aiGate.await(), InteractionMode.CONVERSATION, null)
+        }
+
+        val storedConversations = mutableMapOf<String, ConversationEntity>()
+        val testDao = object : ConversationDao by Stage43NoOpDao() {
+            override suspend fun upsertConversation(conversation: ConversationEntity) {
+                storedConversations[conversation.id] = conversation
+            }
+            override suspend fun getConversationForOwnerOnce(
+                ownerUid: String,
+                conversationId: String
+            ): ConversationEntity? = storedConversations[conversationId]?.takeIf { it.ownerUid == ownerUid }
+        }
+        val viewModel = MobViewModel(
+            conversationRepository = ConversationRepository(
+                dao = testDao,
+                cryptoManager = LocalCryptoManager.createInMemoryForTesting(),
+                cpuDispatcher = testDispatcher,
+                ioDispatcher = testDispatcher
+            ),
+            preferencesRepository = prefs,
+            speechService = speech,
+            voiceOutputService = tts,
+            assistantService = assistant,
+            authSessionProvider = auth,
+            voiceCatalogGateway = RetryableVoiceCatalogGateway(),
+            voiceSampleSource = sampleSource
+        )
+        val collectJob = launch { viewModel.uiState.collect() }
+        advanceUntilIdle()
+
+        // 1. startVoiceSampleRecording awaits speechService.cancelAndAwaitRelease() before starting sample recording
+        viewModel.openVoiceCloningDialog()
+        viewModel.startVoiceSampleRecording()
+        runCurrent()
+        assertFalse("Sample recording must wait for AudioRecord hardware release", baseSampleSource.recordingState.value.isRecording)
+        sttReleaseGate.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(baseSampleSource.recordingState.value.isRecording)
+        assertTrue(events.indexOf("stt_await_done") in 0 until events.indexOf("sample_rec_start"))
+
+        // 2. startVoiceListening cancels active sample recording before starting STT
+        viewModel.startVoiceListening()
+        advanceUntilIdle()
+        assertFalse(baseSampleSource.recordingState.value.isRecording)
+        assertTrue(events.contains("stt_start"))
+        assertEquals(InteractionOverlayState.LISTENING, viewModel.uiState.value.overlayState)
+
+        // 3. speakMessage cancels active listening
+        val cancelsBeforeSpeak = speech.cancelCalls
+        viewModel.speakMessage("Hello", "msg-audio-1")
+        runCurrent()
+        assertTrue(speech.cancelCalls > cancelsBeforeSpeak)
+        assertEquals(InteractionOverlayState.NONE, viewModel.uiState.value.overlayState)
+
+        // 4. onAppBackgrounded stops mic & TTS without cancelling active THINKING Gemini request
+        viewModel.submitSuggestedCommand("Explain gravity")
+        runCurrent()
+        assertEquals(InteractionOverlayState.THINKING, viewModel.uiState.value.overlayState)
+        val stopsBeforeBg = tts.stopCalls
+        val cancelsBeforeBg = speech.cancelCalls
+        viewModel.onAppBackgrounded()
+        advanceUntilIdle()
+        assertTrue(tts.stopCalls > stopsBeforeBg)
+        assertTrue(speech.cancelCalls > cancelsBeforeBg)
+        assertEquals("THINKING overlay must remain active across ON_STOP", InteractionOverlayState.THINKING, viewModel.uiState.value.overlayState)
+
+        aiGate.complete("Gravity bends spacetime.")
+        advanceUntilIdle()
+        assertEquals(InteractionOverlayState.NONE, viewModel.uiState.value.overlayState)
+
+        collectJob.cancel()
+    }
+
     private fun bundleWithSpeech(text: String): Bundle = Bundle().apply {
         putStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION, arrayListOf(text))
     }
@@ -950,7 +1199,7 @@ class VoiceRecordingStage43Test {
         override suspend fun setHighContrastBorders(enabled: Boolean) = Unit
         override suspend fun setHapticsEnabled(enabled: Boolean) = Unit
         override suspend fun setSaveHistoryLocally(enabled: Boolean) = Unit
-        override suspend fun setCloudAiConsent(enabled: Boolean) = Unit
+        override suspend fun setCloudAiConsent(enabled: Boolean) = baseFlow.update { it.copy(cloudAiConsent = enabled) }
         override suspend fun setCloudVoiceConsent(enabled: Boolean) = baseFlow.update { it.copy(cloudVoiceConsent = enabled) }
         override suspend fun setGoogleDriveConnection(connected: Boolean, accountEmail: String) = Unit
         override suspend fun setAutoBackupEnabled(enabled: Boolean) = Unit
