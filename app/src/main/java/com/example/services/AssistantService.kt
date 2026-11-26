@@ -17,9 +17,13 @@ import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 
 data class AssistantResponse(
@@ -38,6 +42,8 @@ class FirebaseNotConfiguredException(
  * backed by Firebase AI Logic (Gemini 3.8 Flash).
  */
 interface AssistantService {
+    suspend fun warmUp() {}
+
     suspend fun sendMessage(
         userMessage: String,
         history: List<ChatMessage>,
@@ -119,6 +125,21 @@ class FirebaseAssistantService internal constructor(
         )
     }
 
+    override suspend fun warmUp() = withContext(Dispatchers.IO) {
+        if (!firebaseAvailabilityChecker()) return@withContext
+        runCatching {
+            VoiceGatewayClient.fetchFirebaseAppCheckToken(forceRefresh = false)
+        }.onFailure { error ->
+            safeLogW("App Check warm-up skipped: ${error.javaClass.simpleName}")
+        }
+        runCatching {
+            model
+        }.onFailure { error ->
+            safeLogW("Firebase AI model warm-up skipped: ${error.javaClass.simpleName}")
+        }
+        Unit
+    }
+
     override suspend fun sendMessage(
         userMessage: String,
         history: List<ChatMessage>,
@@ -169,34 +190,87 @@ class FirebaseAssistantService internal constructor(
     }
 
     internal fun mapUserFacingAiError(error: Throwable): String {
+        val causes = ArrayList<Throwable>(8)
+        val seen = HashSet<Throwable>()
+        var cur: Throwable? = error
+        var depth = 0
+        while (cur != null && depth < 8 && seen.add(cur)) {
+            causes.add(cur)
+            cur = cur.cause
+            depth++
+        }
+
         val raw = buildString {
-            var cur: Throwable? = error
-            var depth = 0
-            while (cur != null && depth < 4) {
-                if (!cur.message.isNullOrBlank()) {
-                    append(cur.message).append(' ')
+            for (cause in causes) {
+                if (!cause.message.isNullOrBlank()) {
+                    append(cause.message).append(' ')
                 }
-                cur = cur.cause
-                depth++
             }
         }
-        return when {
-            raw.contains("FirebaseApp", ignoreCase = true) ||
-                raw.contains("initializeApp", ignoreCase = true) ||
-                raw.contains("google_app_id", ignoreCase = true) ||
-                raw.contains("API key", ignoreCase = true) ->
-                CLOUD_AI_UNCONFIGURED_MESSAGE
 
+        val hasTimeoutCause = causes.any {
+            it is TimeoutCancellationException || it is SocketTimeoutException
+        }
+        val hasNetworkCause = causes.any {
+            it is UnknownHostException || it is ConnectException || it is IOException
+        }
+        val isMissingFirebaseInit =
+            causes.any { it is FirebaseNotConfiguredException } ||
+                raw.contains("FirebaseApp", ignoreCase = true) ||
+                raw.contains("initializeApp", ignoreCase = true) ||
+                raw.contains("google_app_id", ignoreCase = true)
+        val isAppCheckError =
             raw.contains("App Check", ignoreCase = true) ||
                 raw.contains("AppCheck", ignoreCase = true) ||
-                raw.contains("403", ignoreCase = true) ||
-                raw.contains("attestation", ignoreCase = true) ->
+                raw.contains("attestation", ignoreCase = true)
+        val isServiceDisabled =
+            raw.contains("SERVICE_DISABLED", ignoreCase = true) ||
+                raw.contains("has not been used in project", ignoreCase = true) ||
+                raw.contains("Generative Language API", ignoreCase = true) ||
+                raw.contains("Firebase AI Logic API", ignoreCase = true)
+        val isApiKeyError =
+            raw.contains("API_KEY_INVALID", ignoreCase = true) ||
+                raw.contains("API key not valid", ignoreCase = true) ||
+                raw.contains("API key expired", ignoreCase = true) ||
+                raw.contains("API key", ignoreCase = true)
+        val isForbidden =
+            raw.contains("403", ignoreCase = true) ||
+                raw.contains("PERMISSION_DENIED", ignoreCase = true)
+        val isRateLimited =
+            raw.contains("429", ignoreCase = true) ||
+                raw.contains("RESOURCE_EXHAUSTED", ignoreCase = true) ||
+                raw.contains("quota", ignoreCase = true) ||
+                raw.contains("rate limit", ignoreCase = true)
+
+        return when {
+            isMissingFirebaseInit ->
+                CLOUD_AI_UNCONFIGURED_MESSAGE
+
+            isAppCheckError ->
                 CLOUD_AI_APP_CHECK_MESSAGE
 
-            error is UnknownHostException ||
-                error is IOException ||
+            isServiceDisabled ->
+                "Cloud AI service is not enabled for this Firebase project right now. Please try again later, or turn off Cloud AI in Settings → Account & Privacy for offline commands."
+
+            isApiKeyError ->
+                "Cloud AI API access was rejected for this build. Check the Firebase API key configuration, or turn off Cloud AI in Settings → Account & Privacy for offline commands."
+
+            isForbidden ->
+                CLOUD_AI_APP_CHECK_MESSAGE
+
+            isRateLimited ->
+                "MOB is getting too many requests right now. Please wait a moment and try again."
+
+            hasTimeoutCause ||
+                raw.contains("timed out", ignoreCase = true) ||
+                raw.contains("timeout", ignoreCase = true) ->
+                "MOB took too long to respond. Please check your connection and try again."
+
+            hasNetworkCause ||
                 raw.contains("Unable to resolve host", ignoreCase = true) ||
-                raw.contains("network", ignoreCase = true) ->
+                raw.contains("Failed to connect", ignoreCase = true) ||
+                raw.contains("network", ignoreCase = true) ||
+                raw.contains("offline", ignoreCase = true) ->
                 "MOB couldn’t reach Cloud AI right now. Check your internet connection or turn off Cloud AI in Settings → Account & Privacy to use offline commands."
 
             raw.contains("empty response", ignoreCase = true) ||
@@ -264,6 +338,13 @@ class FirebaseAssistantService internal constructor(
             },
             action = validatedAction
         )
+    }
+
+    private fun safeLogW(message: String) {
+        try {
+            Log.w(TAG, message)
+        } catch (_: Throwable) {
+        }
     }
 
     private fun safeLogE(message: String, throwable: Throwable? = null) {

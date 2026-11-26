@@ -20,10 +20,14 @@ import com.example.model.TextScaleOption
 import com.example.model.TtsProviderMode
 import com.example.model.UserPreferences
 import com.example.model.VoiceProfile
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.withContext
 import java.security.MessageDigest
 
 private val Context.mobDataStore: DataStore<Preferences> by preferencesDataStore(name = "mob_prefs")
@@ -74,14 +78,18 @@ interface PreferencesStore {
 class UserPreferencesRepository internal constructor(
     private val dataStore: DataStore<Preferences>,
     private val cryptoManager: LocalCryptoManager = LocalCryptoManager(),
-    initialUid: String? = null
+    initialUid: String? = null,
+    private val cpuDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) : PreferencesStore {
 
     constructor(
         context: Context,
         cryptoManager: LocalCryptoManager = LocalCryptoManager(),
-        initialUid: String? = null
-    ) : this(context.mobDataStore, cryptoManager, initialUid)
+        initialUid: String? = null,
+        cpuDispatcher: CoroutineDispatcher = Dispatchers.Default,
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    ) : this(context.mobDataStore, cryptoManager, initialUid, cpuDispatcher, ioDispatcher)
 
     private val activeUserUidFlow = MutableStateFlow(normalizeUid(initialUid))
 
@@ -176,7 +184,7 @@ class UserPreferencesRepository internal constructor(
                 expectedUid = activeUid
             ).customVoices
         }
-    }
+    }.flowOn(cpuDispatcher)
 
     override val preferencesFlow: Flow<UserPreferences> = combine(
         dataStore.data,
@@ -270,7 +278,7 @@ class UserPreferencesRepository internal constructor(
                 hasRecoveryCredential = prefs[acct.hasRecoveryCredential] ?: false
             )
         }
-    }
+    }.flowOn(cpuDispatcher)
 
     override suspend fun setActiveUser(uid: String?) {
         activeUserUidFlow.value = normalizeUid(uid)
@@ -281,9 +289,11 @@ class UserPreferencesRepository internal constructor(
     }
 
     override suspend fun clearSignedOutTransientPreferences() {
-        dataStore.edit { prefs ->
-            Keys.signedOutKeys.allKeys.forEach { key ->
-                prefs.remove(key)
+        withContext(ioDispatcher) {
+            dataStore.edit { prefs ->
+                Keys.signedOutKeys.allKeys.forEach { key ->
+                    prefs.remove(key)
+                }
             }
         }
     }
@@ -296,33 +306,37 @@ class UserPreferencesRepository internal constructor(
             clearSelectedVoice()
             return
         }
-        val key = Keys.userVoicePrefsKey(uid)
-        dataStore.edit { prefs ->
-            val existing = readUserVoicePrefs(prefs[key], uid)
-            val payload = encodeUserVoicePrefs(
-                existing.copy(
-                    voiceId = cleanId,
-                    voiceName = cleanName,
-                    ttsProvider = TtsProviderMode.ELEVENLABS
+        withContext(ioDispatcher) {
+            val key = Keys.userVoicePrefsKey(uid)
+            dataStore.edit { prefs ->
+                val existing = readUserVoicePrefs(prefs[key], uid)
+                val payload = encodeUserVoicePrefs(
+                    existing.copy(
+                        voiceId = cleanId,
+                        voiceName = cleanName,
+                        ttsProvider = TtsProviderMode.ELEVENLABS
+                    )
                 )
-            )
-            prefs[key] = cryptoManager.encrypt(payload)
+                prefs[key] = cryptoManager.encrypt(payload)
+            }
         }
     }
 
     override suspend fun clearSelectedVoice() {
         val uid = activeUserUidFlow.value?.takeIf { it.isNotBlank() } ?: return
-        val key = Keys.userVoicePrefsKey(uid)
-        dataStore.edit { prefs ->
-            val existing = readUserVoicePrefs(prefs[key], uid)
-            val payload = encodeUserVoicePrefs(
-                existing.copy(
-                    voiceId = "",
-                    voiceName = "",
-                    ttsProvider = TtsProviderMode.ANDROID_NATIVE
+        withContext(ioDispatcher) {
+            val key = Keys.userVoicePrefsKey(uid)
+            dataStore.edit { prefs ->
+                val existing = readUserVoicePrefs(prefs[key], uid)
+                val payload = encodeUserVoicePrefs(
+                    existing.copy(
+                        voiceId = "",
+                        voiceName = "",
+                        ttsProvider = TtsProviderMode.ANDROID_NATIVE
+                    )
                 )
-            )
-            prefs[key] = cryptoManager.encrypt(payload)
+                prefs[key] = cryptoManager.encrypt(payload)
+            }
         }
     }
 
@@ -342,12 +356,14 @@ class UserPreferencesRepository internal constructor(
             ownerUid = uid
         )
 
-        val key = Keys.userVoicePrefsKey(uid)
-        dataStore.edit { prefs ->
-            val existing = readUserVoicePrefs(prefs[key], uid)
-            val updatedList = listOf(normalized) + existing.customVoices.filterNot { it.voiceId == cleanId }
-            val updated = existing.copy(customVoices = updatedList)
-            prefs[key] = cryptoManager.encrypt(encodeUserVoicePrefs(updated))
+        withContext(ioDispatcher) {
+            val key = Keys.userVoicePrefsKey(uid)
+            dataStore.edit { prefs ->
+                val existing = readUserVoicePrefs(prefs[key], uid)
+                val updatedList = listOf(normalized) + existing.customVoices.filterNot { it.voiceId == cleanId }
+                val updated = existing.copy(customVoices = updatedList)
+                prefs[key] = cryptoManager.encrypt(encodeUserVoicePrefs(updated))
+            }
         }
     }
 
@@ -356,27 +372,32 @@ class UserPreferencesRepository internal constructor(
         val cleanId = voiceId.trim()
         if (cleanId.isEmpty()) return
 
-        val key = Keys.userVoicePrefsKey(uid)
-        dataStore.edit { prefs ->
-            val existing = readUserVoicePrefs(prefs[key], uid)
-            val remainingCustom = existing.customVoices.filterNot { it.voiceId == cleanId }
-            val clearedSelection = existing.voiceId == cleanId
-            val updated = existing.copy(
-                voiceId = if (clearedSelection) "" else existing.voiceId,
-                voiceName = if (clearedSelection) "" else existing.voiceName,
-                ttsProvider = if (clearedSelection) TtsProviderMode.ANDROID_NATIVE else existing.ttsProvider,
-                customVoices = remainingCustom
-            )
-            prefs[key] = cryptoManager.encrypt(encodeUserVoicePrefs(updated))
+        withContext(ioDispatcher) {
+            val key = Keys.userVoicePrefsKey(uid)
+            dataStore.edit { prefs ->
+                val existing = readUserVoicePrefs(prefs[key], uid)
+                val remainingCustom = existing.customVoices.filterNot { it.voiceId == cleanId }
+                val clearedSelection = existing.voiceId == cleanId
+                val updated = existing.copy(
+                    voiceId = if (clearedSelection) "" else existing.voiceId,
+                    voiceName = if (clearedSelection) "" else existing.voiceName,
+                    ttsProvider = if (clearedSelection) TtsProviderMode.ANDROID_NATIVE else existing.ttsProvider,
+                    customVoices = remainingCustom
+                )
+                prefs[key] = cryptoManager.encrypt(encodeUserVoicePrefs(updated))
+            }
         }
     }
 
     override suspend fun setUserName(name: String) {
         val acct = activeAccountKeysOrNull() ?: return
         val clean = name.trim().take(40)
-        dataStore.edit {
-            if (clean.isEmpty()) it.remove(acct.userName)
-            else it[acct.userName] = cryptoManager.encrypt(clean)
+        val encrypted = if (clean.isEmpty()) null else withContext(cpuDispatcher) { cryptoManager.encrypt(clean) }
+        withContext(ioDispatcher) {
+            dataStore.edit {
+                if (encrypted == null) it.remove(acct.userName)
+                else it[acct.userName] = encrypted
+            }
         }
     }
 
@@ -394,16 +415,18 @@ class UserPreferencesRepository internal constructor(
 
     override suspend fun setTtsProvider(provider: TtsProviderMode) {
         val uid = activeUserUidFlow.value?.takeIf { it.isNotBlank() }
-        dataStore.edit { prefs ->
-            if (uid == null) {
-                prefs[Keys.signedOutKeys.ttsProvider] = provider.name
-            } else {
-                val acct = Keys.accountKeys(uid)
-                prefs[acct.ttsProvider] = provider.name
-                val voiceKey = Keys.userVoicePrefsKey(uid)
-                val existing = readUserVoicePrefs(prefs[voiceKey], uid)
-                val updated = existing.copy(ttsProvider = provider)
-                prefs[voiceKey] = cryptoManager.encrypt(encodeUserVoicePrefs(updated))
+        withContext(ioDispatcher) {
+            dataStore.edit { prefs ->
+                if (uid == null) {
+                    prefs[Keys.signedOutKeys.ttsProvider] = provider.name
+                } else {
+                    val acct = Keys.accountKeys(uid)
+                    prefs[acct.ttsProvider] = provider.name
+                    val voiceKey = Keys.userVoicePrefsKey(uid)
+                    val existing = readUserVoicePrefs(prefs[voiceKey], uid)
+                    val updated = existing.copy(ttsProvider = provider)
+                    prefs[voiceKey] = cryptoManager.encrypt(encodeUserVoicePrefs(updated))
+                }
             }
         }
     }
@@ -414,9 +437,10 @@ class UserPreferencesRepository internal constructor(
 
     override suspend fun setVoiceGatewayUrl(url: String) {
         val clean = url.trim().take(200)
+        val encrypted = if (clean.isEmpty()) null else withContext(cpuDispatcher) { cryptoManager.encrypt(clean) }
         editTargetKeys { prefs, keys ->
-            if (clean.isEmpty()) prefs.remove(keys.voiceGatewayUrl)
-            else prefs[keys.voiceGatewayUrl] = cryptoManager.encrypt(clean)
+            if (encrypted == null) prefs.remove(keys.voiceGatewayUrl)
+            else prefs[keys.voiceGatewayUrl] = encrypted
         }
     }
 
@@ -455,22 +479,31 @@ class UserPreferencesRepository internal constructor(
     override suspend fun setGoogleDriveConnection(connected: Boolean, accountEmail: String) {
         val acct = activeAccountKeysOrNull() ?: return
         val cleanEmail = accountEmail.trim().take(120)
-        dataStore.edit { prefs ->
-            prefs[acct.googleDriveConnected] = connected
-            if (!connected || cleanEmail.isEmpty()) {
-                prefs.remove(acct.googleDriveAccountEmail)
-            } else {
-                prefs[acct.googleDriveAccountEmail] = cryptoManager.encrypt(cleanEmail)
-            }
-            if (!connected) {
-                prefs[acct.autoBackupEnabled] = false
+        val encryptedEmail = if (!connected || cleanEmail.isEmpty()) {
+            null
+        } else {
+            withContext(cpuDispatcher) { cryptoManager.encrypt(cleanEmail) }
+        }
+        withContext(ioDispatcher) {
+            dataStore.edit { prefs ->
+                prefs[acct.googleDriveConnected] = connected
+                if (encryptedEmail == null) {
+                    prefs.remove(acct.googleDriveAccountEmail)
+                } else {
+                    prefs[acct.googleDriveAccountEmail] = encryptedEmail
+                }
+                if (!connected) {
+                    prefs[acct.autoBackupEnabled] = false
+                }
             }
         }
     }
 
     override suspend fun setAutoBackupEnabled(enabled: Boolean) {
         val acct = activeAccountKeysOrNull() ?: return
-        dataStore.edit { it[acct.autoBackupEnabled] = enabled }
+        withContext(ioDispatcher) {
+            dataStore.edit { it[acct.autoBackupEnabled] = enabled }
+        }
     }
 
     override suspend fun updateBackupStatus(
@@ -479,76 +512,92 @@ class UserPreferencesRepository internal constructor(
         statusMessage: String
     ) {
         val acct = activeAccountKeysOrNull() ?: return
-        dataStore.edit {
-            it[acct.lastBackupTimestampMs] = timestampMs
-            it[acct.lastBackupSizeBytes] = sizeBytes
-            it[acct.lastBackupStatus] = statusMessage.take(160)
+        withContext(ioDispatcher) {
+            dataStore.edit {
+                it[acct.lastBackupTimestampMs] = timestampMs
+                it[acct.lastBackupSizeBytes] = sizeBytes
+                it[acct.lastBackupStatus] = statusMessage.take(160)
+            }
         }
     }
 
     override suspend fun setHasRecoveryCredential(configured: Boolean) {
         val acct = activeAccountKeysOrNull() ?: return
-        dataStore.edit { it[acct.hasRecoveryCredential] = configured }
+        withContext(ioDispatcher) {
+            dataStore.edit { it[acct.hasRecoveryCredential] = configured }
+        }
     }
 
     override suspend fun saveWrappedRecoveryBundle(wrappedBundleJson: String) {
         val acct = activeAccountKeysOrNull() ?: return
-        dataStore.edit {
-            it[acct.wrappedRecoveryBundle] = cryptoManager.encrypt(wrappedBundleJson)
-            it[acct.hasRecoveryCredential] = true
+        val encryptedBundle = withContext(cpuDispatcher) {
+            cryptoManager.encrypt(wrappedBundleJson)
+        }
+        withContext(ioDispatcher) {
+            dataStore.edit {
+                it[acct.wrappedRecoveryBundle] = encryptedBundle
+                it[acct.hasRecoveryCredential] = true
+            }
         }
     }
 
     override suspend fun readWrappedRecoveryBundle(): String? {
         val acct = activeAccountKeysOrNull() ?: return null
-        val prefs = dataStore.data.first()
-        val stored = prefs[acct.wrappedRecoveryBundle] ?: return null
-        return when (val res = cryptoManager.decrypt(stored)) {
-            is DecryptResult.Plaintext -> res.value
-            is DecryptResult.PlaintextLegacy -> res.value
-            DecryptResult.KeyInvalidated,
-            DecryptResult.TagMismatchOrCorrupted -> null
+        val stored = withContext(ioDispatcher) {
+            dataStore.data.first()[acct.wrappedRecoveryBundle]
+        } ?: return null
+        return withContext(cpuDispatcher) {
+            when (val res = cryptoManager.decrypt(stored)) {
+                is DecryptResult.Plaintext -> res.value
+                is DecryptResult.PlaintextLegacy -> res.value
+                DecryptResult.KeyInvalidated,
+                DecryptResult.TagMismatchOrCorrupted -> null
+            }
         }
     }
 
     override suspend fun clearWrappedRecoveryBundle() {
         val acct = activeAccountKeysOrNull() ?: return
-        dataStore.edit {
-            it.remove(acct.wrappedRecoveryBundle)
-            it[acct.hasRecoveryCredential] = false
-            it[acct.autoBackupEnabled] = false
+        withContext(ioDispatcher) {
+            dataStore.edit {
+                it.remove(acct.wrappedRecoveryBundle)
+                it[acct.hasRecoveryCredential] = false
+                it[acct.autoBackupEnabled] = false
+            }
         }
     }
 
     override suspend fun applyRestoredPreferences(restored: UserPreferences) {
         val uid = activeUserUidFlow.value?.takeIf { it.isNotBlank() } ?: return
-        val acct = Keys.accountKeys(uid)
-        val voiceKey = Keys.userVoicePrefsKey(uid)
-        dataStore.edit { prefs ->
-            val cleanName = restored.userName.trim().take(40)
-            if (cleanName.isEmpty()) prefs.remove(acct.userName)
-            else prefs[acct.userName] = cryptoManager.encrypt(cleanName)
+        withContext(ioDispatcher) {
+            val acct = Keys.accountKeys(uid)
+            val voiceKey = Keys.userVoicePrefsKey(uid)
+            dataStore.edit { prefs ->
+                val cleanName = restored.userName.trim().take(40)
+                if (cleanName.isEmpty()) prefs.remove(acct.userName)
+                else prefs[acct.userName] = cryptoManager.encrypt(cleanName)
 
-            prefs[acct.preferredMode] = restored.preferredMode.name
-            prefs[acct.ttsEnabled] = restored.ttsEnabled
-            prefs[acct.sttProvider] = restored.sttProvider.name
-            prefs[acct.ttsProvider] = restored.ttsProvider.name
-            prefs[acct.speechRate] = restored.speechRate.name
-            prefs[acct.language] = restored.language.name
-            prefs[acct.notificationsEnabled] = restored.notificationsEnabled
-            prefs[acct.textScale] = restored.textScale.name
-            prefs[acct.highContrastBorders] = restored.highContrastBorders
-            prefs[acct.hapticsEnabled] = restored.hapticsEnabled
-            prefs[acct.saveHistoryLocally] = restored.saveHistoryLocally
-            prefs[acct.cloudAiConsent] = restored.cloudAiConsent
-            prefs[acct.cloudVoiceConsent] = restored.cloudVoiceConsent
+                prefs[acct.preferredMode] = restored.preferredMode.name
+                prefs[acct.ttsEnabled] = restored.ttsEnabled
+                prefs[acct.sttProvider] = restored.sttProvider.name
+                prefs[acct.ttsProvider] = restored.ttsProvider.name
+                prefs[acct.speechRate] = restored.speechRate.name
+                prefs[acct.language] = restored.language.name
+                prefs[acct.notificationsEnabled] = restored.notificationsEnabled
+                prefs[acct.textScale] = restored.textScale.name
+                prefs[acct.highContrastBorders] = restored.highContrastBorders
+                prefs[acct.hapticsEnabled] = restored.hapticsEnabled
+                prefs[acct.saveHistoryLocally] = restored.saveHistoryLocally
+                prefs[acct.cloudAiConsent] = restored.cloudAiConsent
+                prefs[acct.cloudVoiceConsent] = restored.cloudVoiceConsent
 
-            // Scope restored TTS provider to the active user's encrypted voice profile payload.
-            val existingVoice = readUserVoicePrefs(prefs[voiceKey], uid)
-            val updatedVoice = existingVoice.copy(ttsProvider = restored.ttsProvider)
-            prefs[voiceKey] = cryptoManager.encrypt(encodeUserVoicePrefs(updatedVoice))
-            // Deliberately do NOT overwrite voiceGatewayUrl (device-specific endpoint),
-            // googleDriveConnected/Email, autoBackupEnabled, or recovery keys from backup.
+                // Scope restored TTS provider to the active user's encrypted voice profile payload.
+                val existingVoice = readUserVoicePrefs(prefs[voiceKey], uid)
+                val updatedVoice = existingVoice.copy(ttsProvider = restored.ttsProvider)
+                prefs[voiceKey] = cryptoManager.encrypt(encodeUserVoicePrefs(updatedVoice))
+                // Deliberately do NOT overwrite voiceGatewayUrl (device-specific endpoint),
+                // googleDriveConnected/Email, autoBackupEnabled, or recovery keys from backup.
+            }
         }
     }
 
@@ -561,9 +610,11 @@ class UserPreferencesRepository internal constructor(
         block: (MutablePreferences, ScopedPreferenceKeys) -> Unit
     ) {
         val uid = activeUserUidFlow.value?.takeIf { it.isNotBlank() }
-        val keys = if (uid == null) Keys.signedOutKeys else Keys.accountKeys(uid)
-        dataStore.edit { prefs ->
-            block(prefs, keys)
+        withContext(ioDispatcher) {
+            val keys = if (uid == null) Keys.signedOutKeys else Keys.accountKeys(uid)
+            dataStore.edit { prefs ->
+                block(prefs, keys)
+            }
         }
     }
 

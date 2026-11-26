@@ -136,6 +136,24 @@ interface ConversationDao {
     )
     suspend fun getMessagesOnce(ownerUid: String, conversationId: String): List<MessageEntity>
 
+    @Query(
+        """
+        SELECT m.* FROM messages m
+        INNER JOIN conversations c ON c.id = m.conversationId
+        WHERE m.conversationId = :conversationId
+          AND m.ownerUid = :ownerUid
+          AND c.ownerUid = :ownerUid
+          AND :ownerUid != ''
+        ORDER BY m.timestamp DESC, m.rowid DESC
+        LIMIT :limit
+        """
+    )
+    suspend fun getRecentMessagesDescOnce(
+        ownerUid: String,
+        conversationId: String,
+        limit: Int
+    ): List<MessageEntity>
+
     // Used exclusively by at-rest plaintext encryption migration while preserving each row's ownerUid.
     @Query("SELECT * FROM conversations ORDER BY updatedAt DESC")
     suspend fun getAllConversationsForEncryptionMigrationOnce(): List<ConversationEntity>

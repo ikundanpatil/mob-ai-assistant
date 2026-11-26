@@ -88,7 +88,12 @@ class PersonalVoiceIntegrationTest {
         )
 
         val viewModel = MobViewModel(
-            conversationRepository = ConversationRepository(NoOpDao(), LocalCryptoManager.createInMemoryForTesting()),
+            conversationRepository = ConversationRepository(
+                dao = NoOpDao(),
+                cryptoManager = LocalCryptoManager.createInMemoryForTesting(),
+                cpuDispatcher = testDispatcher,
+                ioDispatcher = testDispatcher
+            ),
             preferencesRepository = prefs,
             speechService = IdleSpeechService(),
             voiceOutputService = tts,
@@ -174,7 +179,12 @@ class PersonalVoiceIntegrationTest {
         )
 
         val viewModel = MobViewModel(
-            conversationRepository = ConversationRepository(NoOpDao(), LocalCryptoManager.createInMemoryForTesting()),
+            conversationRepository = ConversationRepository(
+                dao = NoOpDao(),
+                cryptoManager = LocalCryptoManager.createInMemoryForTesting(),
+                cpuDispatcher = testDispatcher,
+                ioDispatcher = testDispatcher
+            ),
             preferencesRepository = prefs,
             speechService = IdleSpeechService(),
             voiceOutputService = tts,
@@ -235,7 +245,12 @@ class PersonalVoiceIntegrationTest {
         auth.setSignedIn("uid-reply", "reply@example.com")
 
         val viewModel = MobViewModel(
-            conversationRepository = ConversationRepository(NoOpDao(), LocalCryptoManager.createInMemoryForTesting()),
+            conversationRepository = ConversationRepository(
+                dao = NoOpDao(),
+                cryptoManager = LocalCryptoManager.createInMemoryForTesting(),
+                cpuDispatcher = testDispatcher,
+                ioDispatcher = testDispatcher
+            ),
             preferencesRepository = prefs,
             speechService = IdleSpeechService(),
             voiceOutputService = tts,
@@ -517,6 +532,7 @@ class PersonalVoiceIntegrationTest {
         override suspend fun getMessageOwner(messageId: String): String? = null
         override suspend fun getAllMessagesOnce(ownerUid: String): List<MessageEntity> = emptyList()
         override suspend fun getMessagesOnce(ownerUid: String, conversationId: String): List<MessageEntity> = emptyList()
+        override suspend fun getRecentMessagesDescOnce(ownerUid: String, conversationId: String, limit: Int): List<MessageEntity> = emptyList()
         override suspend fun getAllConversationsForEncryptionMigrationOnce(): List<ConversationEntity> = emptyList()
         override suspend fun getAllMessagesForEncryptionMigrationOnce(): List<MessageEntity> = emptyList()
         override suspend fun upsertConversation(conversation: ConversationEntity) {

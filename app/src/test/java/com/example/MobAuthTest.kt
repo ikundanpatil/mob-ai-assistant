@@ -493,6 +493,7 @@ class MobAuthTest {
         override suspend fun getMessageOwner(messageId: String): String? = null
         override suspend fun getAllMessagesOnce(ownerUid: String): List<MessageEntity> = emptyList()
         override suspend fun getMessagesOnce(ownerUid: String, conversationId: String): List<MessageEntity> = emptyList()
+        override suspend fun getRecentMessagesDescOnce(ownerUid: String, conversationId: String, limit: Int): List<MessageEntity> = emptyList()
         override suspend fun getAllConversationsForEncryptionMigrationOnce(): List<ConversationEntity> = emptyList()
         override suspend fun getAllMessagesForEncryptionMigrationOnce(): List<MessageEntity> = emptyList()
         override suspend fun upsertConversation(conversation: ConversationEntity) = Unit

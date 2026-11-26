@@ -60,6 +60,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -72,6 +73,9 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.Calendar
 import java.util.UUID
 
@@ -217,6 +221,10 @@ class MobViewModel(
             if (startupUid != null) {
                 backupCoordinator?.refreshLocalEstimate()
                 backupCoordinator?.syncScheduledBackupForActiveUser()
+            }
+            val prefs = runCatching { preferencesRepository.preferencesFlow.first() }.getOrNull()
+            if (prefs != null && NetworkPrivacyBoundary.evaluateCloudAi(prefs) is OutboundDecision.Allow) {
+                launch { runCatching { assistantService.warmUp() } }
             }
             runCatching { authSessionProvider.attemptSilentSignIn() }
         }
@@ -578,6 +586,7 @@ class MobViewModel(
     }
 
     fun retryLastFailedPrompt() {
+        if (isSendingFlow.value) return
         val failed = lastFailedPromptFlow.value ?: return
         errorMessageFlow.value = null
         lastFailedPromptFlow.value = null
@@ -781,7 +790,12 @@ class MobViewModel(
     }
 
     fun setCloudAiConsent(enabled: Boolean) {
-        viewModelScope.launch { preferencesRepository.setCloudAiConsent(enabled) }
+        viewModelScope.launch {
+            preferencesRepository.setCloudAiConsent(enabled)
+            if (enabled) {
+                launch { runCatching { assistantService.warmUp() } }
+            }
+        }
     }
 
     fun setCloudVoiceConsent(enabled: Boolean) {
@@ -1610,7 +1624,16 @@ class MobViewModel(
                     convId = currentId ?: conversationRepository.createConversation(trimmed).also {
                         activeConversationIdFlow.value = it
                     }
-                    rawHistory = conversationRepository.getMessagesOnce(convId)
+                    rawHistory = if (isFirst) {
+                        emptyList()
+                    } else {
+                        val contextLimit = if (appendUserBubble) {
+                            ConversationRepository.DEFAULT_AI_CONTEXT_MESSAGE_LIMIT
+                        } else {
+                            ConversationRepository.DEFAULT_AI_CONTEXT_MESSAGE_LIMIT + 1
+                        }
+                        conversationRepository.getRecentMessagesOnce(convId, limit = contextLimit)
+                    }
                     if (appendUserBubble) {
                         val userMsg = ChatMessage(
                             id = UUID.randomUUID().toString(),
@@ -1741,16 +1764,27 @@ class MobViewModel(
         if (error is FirebaseNotConfiguredException) {
             return error.message ?: FirebaseAssistantService.CLOUD_AI_UNCONFIGURED_MESSAGE
         }
+        val causes = ArrayList<Throwable>(8)
+        val seen = HashSet<Throwable>()
+        var cur: Throwable? = error
+        var depth = 0
+        while (cur != null && depth < 8 && seen.add(cur)) {
+            causes.add(cur)
+            cur = cur.cause
+            depth++
+        }
         val raw = buildString {
-            var cur: Throwable? = error
-            var depth = 0
-            while (cur != null && depth < 4) {
-                if (!cur.message.isNullOrBlank()) {
-                    append(cur.message).append(' ')
+            for (cause in causes) {
+                if (!cause.message.isNullOrBlank()) {
+                    append(cause.message).append(' ')
                 }
-                cur = cur.cause
-                depth++
             }
+        }
+        val hasTimeoutCause = causes.any {
+            it is TimeoutCancellationException || it is SocketTimeoutException
+        }
+        val hasNetworkCause = causes.any {
+            it is UnknownHostException || it is ConnectException
         }
         return when {
             raw.contains("FirebaseApp", ignoreCase = true) ||
@@ -1758,8 +1792,15 @@ class MobViewModel(
                 raw.contains("google_app_id", ignoreCase = true) ->
                 FirebaseAssistantService.CLOUD_AI_UNCONFIGURED_MESSAGE
             raw.contains("App Check", ignoreCase = true) ||
-                raw.contains("AppCheck", ignoreCase = true) ->
+                raw.contains("AppCheck", ignoreCase = true) ||
+                raw.contains("attestation", ignoreCase = true) ->
                 FirebaseAssistantService.CLOUD_AI_APP_CHECK_MESSAGE
+            hasTimeoutCause ->
+                error.message?.takeIf { it.startsWith("MOB ") }
+                    ?: "MOB took too long to respond. Please check your connection and try again."
+            hasNetworkCause ->
+                error.message?.takeIf { it.startsWith("MOB ") }
+                    ?: "MOB couldn’t reach Cloud AI right now. Check your internet connection or turn off Cloud AI in Settings → Account & Privacy to use offline commands."
             else ->
                 error.localizedMessage?.takeIf { it.isNotBlank() }
                     ?: "Could not get a response from MOB. Please try again."

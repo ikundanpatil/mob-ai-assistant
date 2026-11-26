@@ -274,6 +274,14 @@ class LocalPrivacyAndCryptoTest {
         override suspend fun getMessagesOnce(ownerUid: String, conversationId: String): List<MessageEntity> =
             if (ownerUid.isBlank()) emptyList() else messages.value.filter { it.ownerUid == ownerUid && it.conversationId == conversationId }
 
+        override suspend fun getRecentMessagesDescOnce(ownerUid: String, conversationId: String, limit: Int): List<MessageEntity> =
+            if (ownerUid.isBlank() || limit <= 0) emptyList()
+            else messages.value
+                .filter { it.ownerUid == ownerUid && it.conversationId == conversationId }
+                .asReversed()
+                .sortedByDescending { it.timestamp }
+                .take(limit)
+
         override suspend fun getAllConversationsForEncryptionMigrationOnce(): List<ConversationEntity> = conversations.value
         override suspend fun getAllMessagesForEncryptionMigrationOnce(): List<MessageEntity> = messages.value
 
