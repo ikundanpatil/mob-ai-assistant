@@ -1,10 +1,10 @@
 import path from "node:path";
 
 export function loadConfig(env = process.env) {
-  const projectId = (env.FIREBASE_PROJECT_ID || "gen-lang-client-0221832350").trim();
-  const projectNumber = (env.FIREBASE_PROJECT_NUMBER || "538723653514").trim();
+  const projectId = (env.FIREBASE_PROJECT_ID || "gen-lang-client-0015993644").trim();
+  const projectNumber = (env.FIREBASE_PROJECT_NUMBER || "248228130777").trim();
   const rawAppIds = (
-    env.FIREBASE_ALLOWED_APP_IDS || "1:538723653514:android:e1f1c81080553fc9c05a73"
+    env.FIREBASE_ALLOWED_APP_IDS || "1:248228130777:android:72a4ecbd7d473b44ac73c8"
   )
     .split(",")
     .map((id) => id.trim())
@@ -26,9 +26,7 @@ export function loadConfig(env = process.env) {
     ownershipStorePath: path.resolve(
       (env.VOICE_OWNERSHIP_STORE_PATH || "./data/voice-ownership.json").trim()
     ),
-    firestoreDatabaseId: (
-      env.FIRESTORE_DATABASE_ID || "ai-studio-android-mobaiass-cac70b53-6075-4fa7-a947-53723618ed88"
-    ).trim(),
+    firestoreDatabaseId: (env.FIRESTORE_DATABASE_ID || "(default)").trim(),
     firestoreCollection: (env.VOICE_OWNERSHIP_COLLECTION || "voice_ownership").trim(),
     serviceAccountPath: (env.GOOGLE_APPLICATION_CREDENTIALS || "").trim(),
     rateLimitMaxRequests: parsePositiveInt(env.RATE_LIMIT_MAX_REQUESTS, 60),

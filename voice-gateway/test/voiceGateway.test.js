@@ -52,9 +52,9 @@ async function createTestHarness(overrides = {}) {
   const nowSeconds = () => Math.floor(fixedNowMs / 1000);
 
   const config = loadConfig({
-    FIREBASE_PROJECT_ID: "gen-lang-client-0221832350",
-    FIREBASE_PROJECT_NUMBER: "538723653514",
-    FIREBASE_ALLOWED_APP_IDS: "1:538723653514:android:e1f1c81080553fc9c05a73",
+    FIREBASE_PROJECT_ID: "gen-lang-client-0015993644",
+    FIREBASE_PROJECT_NUMBER: "248228130777",
+    FIREBASE_ALLOWED_APP_IDS: "1:248228130777:android:72a4ecbd7d473b44ac73c8",
     ELEVENLABS_API_KEY: "el-secret-test-key",
     FISH_AUDIO_API_KEY: "fish-secret-test-key",
     ELEVENLABS_DEFAULT_VOICE_ID: "voice_premade_1",
@@ -676,7 +676,7 @@ test("FirestoreOwnershipStore persists, queries, batch-reads, and deletes record
     if (method === "PATCH") {
       const parsed = JSON.parse(init.body);
       const docObj = {
-        name: `projects/gen-lang-client-0221832350/databases/test-db/documents/voice_ownership/${docId}`,
+        name: `projects/gen-lang-client-0015993644/databases/test-db/documents/voice_ownership/${docId}`,
         fields: parsed.fields
       };
       docs.set(docId, docObj);
@@ -703,7 +703,7 @@ test("FirestoreOwnershipStore persists, queries, batch-reads, and deletes record
   };
 
   const store = new FirestoreOwnershipStore({
-    projectId: "gen-lang-client-0221832350",
+    projectId: "gen-lang-client-0015993644",
     databaseId: "test-db",
     collection: "voice_ownership",
     fetchImpl: mockFetch,
@@ -737,8 +737,8 @@ test("App Check verifier fails closed when allowedAppIds is empty", async () => 
   const jwk = { ...keyPair.publicKey.export({ format: "jwk" }), kid: "k1", use: "sig", alg: "RS256" };
   const nowSec = Math.floor(1_760_000_000_000 / 1000);
   const verifier = createFirebaseVerifier({
-    projectId: "gen-lang-client-0221832350",
-    projectNumber: "538723653514",
+    projectId: "gen-lang-client-0015993644",
+    projectNumber: "248228130777",
     allowedAppIds: [],
     nowSeconds: () => nowSec,
     fetchImpl: async () =>
@@ -751,14 +751,67 @@ test("App Check verifier fails closed when allowedAppIds is empty", async () => 
     keyPair.privateKey,
     { alg: "RS256", kid: "k1", typ: "JWT" },
     {
-      iss: "https://firebaseappcheck.googleapis.com/538723653514",
-      aud: ["projects/538723653514"],
-      sub: "1:538723653514:android:e1f1c81080553fc9c05a73",
+      iss: "https://firebaseappcheck.googleapis.com/248228130777",
+      aud: ["projects/248228130777"],
+      sub: "1:248228130777:android:72a4ecbd7d473b44ac73c8",
       iat: nowSec - 5,
       exp: nowSec + 600
     }
   );
   await assert.rejects(() => verifier.verifyAppCheckToken(tok), (err) => err.code === "app_check_app_not_allowed");
+});
+
+test("loadConfig defaults align with gen-lang-client-0015993644 and preserve env overrides", () => {
+  const defaults = loadConfig({});
+  assert.equal(defaults.projectId, "gen-lang-client-0015993644");
+  assert.equal(defaults.projectNumber, "248228130777");
+  assert.deepEqual(defaults.allowedAppIds, ["1:248228130777:android:72a4ecbd7d473b44ac73c8"]);
+  assert.equal(defaults.firestoreDatabaseId, "(default)");
+
+  const overridden = loadConfig({
+    FIREBASE_PROJECT_ID: "custom-proj",
+    FIREBASE_PROJECT_NUMBER: "999888777",
+    FIREBASE_ALLOWED_APP_IDS: "1:999888777:android:aaa, 1:999888777:android:bbb",
+    FIRESTORE_DATABASE_ID: "custom-db"
+  });
+  assert.equal(overridden.projectId, "custom-proj");
+  assert.equal(overridden.projectNumber, "999888777");
+  assert.deepEqual(overridden.allowedAppIds, ["1:999888777:android:aaa", "1:999888777:android:bbb"]);
+  assert.equal(overridden.firestoreDatabaseId, "custom-db");
+});
+
+test("Firebase Auth and App Check reject tokens issued for a different project", async () => {
+  const h = await createTestHarness();
+  try {
+    const wrongProjectIdToken = h.mintIdToken("uid-A", {
+      iss: "https://securetoken.google.com/gen-lang-client-0221832350",
+      aud: "gen-lang-client-0221832350"
+    });
+    const badIdRes = await fetch(`${h.baseUrl}/v1/voice/voices`, {
+      headers: {
+        "x-forwarded-proto": "https",
+        authorization: `Bearer ${wrongProjectIdToken}`,
+        "x-firebase-appcheck": h.mintAppCheckToken()
+      }
+    });
+    assert.equal(badIdRes.status, 401);
+
+    const wrongProjectAppCheck = h.mintAppCheckToken("1:538723653514:android:e1f1c81080553fc9c05a73", {
+      iss: "https://firebaseappcheck.googleapis.com/538723653514",
+      aud: ["projects/538723653514", "projects/gen-lang-client-0221832350"]
+    });
+    const badAcRes = await fetch(`${h.baseUrl}/v1/voice/voices`, {
+      headers: {
+        "x-forwarded-proto": "https",
+        authorization: `Bearer ${h.mintIdToken("uid-A")}`,
+        "x-firebase-appcheck": wrongProjectAppCheck
+      }
+    });
+    assert.equal(badAcRes.status, 403);
+    assert.equal(badAcRes.headers.get("x-mob-auth-reason"), "app_check");
+  } finally {
+    await h.cleanup();
+  }
 });
 
 test("ELEVENLABS_API_KEY and ELEVENLABS_DEFAULT_VOICE are optional without hardcoded fallbacks or Fish Audio requirement", async () => {
