@@ -290,7 +290,10 @@ class FigmaRedesignUiRobolectricTest {
     @Test
     fun `unconfigured Firebase shows clear Chat configuration message without crashing or raw exception`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val realFirebaseAssistant = FirebaseAssistantService(context)
+        val realFirebaseAssistant = FirebaseAssistantService(
+            context = context,
+            firebaseAvailabilityChecker = { false }
+        )
         val unconfiguredVm = MobViewModel(
             conversationRepository = ConversationRepository(
                 database.conversationDao(),

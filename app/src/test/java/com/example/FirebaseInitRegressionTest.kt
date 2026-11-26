@@ -1,6 +1,8 @@
 package com.example
 
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.res.Resources
 import androidx.test.core.app.ApplicationProvider
 import com.example.ai.configureAppCheck
 import com.example.ai.ensureFirebaseInitialized
@@ -39,8 +41,9 @@ class FirebaseInitRegressionTest {
 
     @Test
     fun `missing google-services config prevents crash in init AppCheck Auth and AI`() = runTest {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        FirebaseApp.getApps(context).toList().forEach { it.delete() }
+        val baseContext = ApplicationProvider.getApplicationContext<Context>()
+        FirebaseApp.getApps(baseContext).toList().forEach { it.delete() }
+        val context = unconfiguredFirebaseContext(baseContext)
 
         assertFalse(ensureFirebaseInitialized(context))
         assertFalse(isFirebaseInitialized(context))
@@ -77,6 +80,38 @@ class FirebaseInitRegressionTest {
             assertTrue(msg.contains("google-services.json"))
             assertFalse(msg.contains("Default FirebaseApp is not initialized"))
         }
+    }
+
+    private fun unconfiguredFirebaseContext(base: Context): Context {
+        val baseResources = base.resources
+        @Suppress("DEPRECATION")
+        val isolatedResources = object : Resources(
+            baseResources.assets,
+            baseResources.displayMetrics,
+            baseResources.configuration
+        ) {
+            override fun getIdentifier(name: String, defType: String?, defPackage: String?): Int {
+                if (name in GOOGLE_SERVICES_RESOURCE_KEYS) return 0
+                return super.getIdentifier(name, defType, defPackage)
+            }
+        }
+        return object : ContextWrapper(base) {
+            override fun getApplicationContext(): Context = this
+            override fun getResources(): Resources = isolatedResources
+        }
+    }
+
+    private companion object {
+        val GOOGLE_SERVICES_RESOURCE_KEYS = setOf(
+            "google_app_id",
+            "google_api_key",
+            "gcm_defaultSenderId",
+            "google_storage_bucket",
+            "project_id",
+            "firebase_database_url",
+            "default_web_client_id",
+            "recaptcha_site_key"
+        )
     }
 
     @Test
