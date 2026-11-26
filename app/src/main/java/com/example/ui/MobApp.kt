@@ -369,6 +369,7 @@ fun MobApp(viewModel: MobViewModel) {
                                     composable(MobDestination.CONVERSATION.route) {
                                         ConversationScreen(
                                             messages = uiState.messages,
+                                            streamingMessage = uiState.streamingMessage,
                                             isSending = uiState.isSending,
                                             isEphemeralSession = uiState.isEphemeralSession,
                                             voiceOutputState = uiState.voiceOutputState,
@@ -487,7 +488,10 @@ fun MobApp(viewModel: MobViewModel) {
                                     }
                                 }
 
-                                if (uiState.overlayState != InteractionOverlayState.NONE) {
+                                val showInlineOverlay = uiState.overlayState == InteractionOverlayState.LISTENING ||
+                                    (uiState.overlayState == InteractionOverlayState.THINKING &&
+                                        uiState.destination != MobDestination.CONVERSATION)
+                                if (showInlineOverlay) {
                                     InlineInteractionStateOverlay(
                                         overlayState = uiState.overlayState,
                                         speechState = uiState.speechState,

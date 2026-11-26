@@ -77,6 +77,7 @@ import java.util.Date
 @Composable
 fun ConversationScreen(
     messages: List<ChatMessage>,
+    streamingMessage: ChatMessage? = null,
     isSending: Boolean,
     isEphemeralSession: Boolean,
     voiceOutputState: VoiceOutputState,
@@ -102,10 +103,28 @@ fun ConversationScreen(
     val borderColor = if (highContrastBorders) MobBorderStrong else MobDivider
     var pendingConfirmationAction by remember { mutableStateOf<DeviceAction?>(null) }
 
-    LaunchedEffect(messages.size, isSending) {
-        val targetIndex = (messages.size + if (isSending) 1 else 0) - 1
-        if (targetIndex >= 0) {
-            listState.animateScrollToItem(targetIndex)
+    val activeStreamingMessage = remember(streamingMessage, messages) {
+        streamingMessage?.takeIf { streamMsg ->
+            streamMsg.content.isNotEmpty() && messages.none { it.id == streamMsg.id }
+        }
+    }
+    val hasStreamingOrSending = activeStreamingMessage != null || isSending
+    val streamingContentLength = activeStreamingMessage?.content?.length ?: 0
+
+    LaunchedEffect(messages.size, hasStreamingOrSending, streamingContentLength) {
+        if (messages.isNotEmpty() || hasStreamingOrSending) {
+            val totalItems = 1 + messages.size + if (hasStreamingOrSending) 2 else 0
+            val targetIndex = (totalItems - 1).coerceAtLeast(0)
+            val layoutInfo = listState.layoutInfo
+            val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            val nearBottom = layoutInfo.totalItemsCount == 0 || lastVisible >= (layoutInfo.totalItemsCount - 3)
+            if (activeStreamingMessage != null && streamingContentLength > 0) {
+                if (nearBottom) {
+                    listState.scrollToItem(targetIndex)
+                }
+            } else {
+                listState.animateScrollToItem(targetIndex)
+            }
         }
     }
 
@@ -263,7 +282,7 @@ fun ConversationScreen(
                 )
             }
 
-            if (messages.isEmpty() && !isSending) {
+            if (messages.isEmpty() && !hasStreamingOrSending) {
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -365,7 +384,19 @@ fun ConversationScreen(
                         )
                     }
 
-                    if (isSending) {
+                    if (activeStreamingMessage != null) {
+                        item(key = activeStreamingMessage.id) {
+                            MessageBubble(
+                                message = activeStreamingMessage,
+                                isSpeaking = false,
+                                highContrastBorders = highContrastBorders,
+                                onRepeatOrSpeakClick = onRepeatOrSpeakClick,
+                                onStopSpeakingClick = onStopSpeakingClick,
+                                onDeviceActionClick = {},
+                                isStreaming = true
+                            )
+                        }
+                    } else if (isSending) {
                         item(key = "mob_typing_indicator") {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -382,10 +413,17 @@ fun ConversationScreen(
                                         .background(MobSurface)
                                         .border(borderWidth, borderColor, RoundedCornerShape(20.dp))
                                         .padding(horizontal = 18.dp, vertical = 14.dp)
+                                        .testTag("mob_typing_indicator")
                                 ) {
                                     ThinkingDotsIndicator()
                                 }
                             }
+                        }
+                    }
+
+                    if (hasStreamingOrSending) {
+                        item(key = "streaming_bottom_anchor") {
+                            Spacer(modifier = Modifier.height(1.dp))
                         }
                     }
                 }

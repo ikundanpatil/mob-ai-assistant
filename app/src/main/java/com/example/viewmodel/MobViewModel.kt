@@ -36,7 +36,9 @@ import com.example.model.TextScaleOption
 import com.example.model.TtsProviderMode
 import com.example.model.UserPreferences
 import com.example.model.VoiceProfile
+import com.example.services.AssistantResponse
 import com.example.services.AssistantService
+import com.example.services.AssistantStreamEvent
 import com.example.services.AudioInputDeviceOption
 import com.example.services.AudioInputDeviceSource
 import com.example.services.DefaultPhoneOnlyInputSource
@@ -130,6 +132,7 @@ data class MobUiState(
     val activeConversationId: String? = null,
     val isEphemeralSession: Boolean = false,
     val messages: List<ChatMessage> = emptyList(),
+    val streamingMessage: ChatMessage? = null,
     val historySearchQuery: String = "",
     val groupedHistory: List<GroupedHistorySection> = emptyList(),
     val totalSavedCount: Int = 0,
@@ -189,6 +192,7 @@ class MobViewModel(
     private val activeConversationIdFlow = MutableStateFlow<String?>(null)
     private val isEphemeralSessionFlow = MutableStateFlow(false)
     private val ephemeralMessagesFlow = MutableStateFlow<List<ChatMessage>>(emptyList())
+    private val streamingMessageFlow = MutableStateFlow<ChatMessage?>(null)
     private val historySearchQueryFlow = MutableStateFlow("")
     private val isSendingFlow = MutableStateFlow(false)
     private val errorMessageFlow = MutableStateFlow<String?>(null)
@@ -362,11 +366,12 @@ class MobViewModel(
 
     private val historyAndMessagesFlow = combine(
         activeMessagesFlow,
+        streamingMessageFlow,
         historySearchQueryFlow,
         groupedHistoryFlow,
         allConversationsCountFlow
-    ) { messages, query, groupedHistory, totalCount ->
-        HistorySnapshot(messages, query, groupedHistory, totalCount)
+    ) { messages, streamingMessage, query, groupedHistory, totalCount ->
+        HistorySnapshot(messages, streamingMessage, query, groupedHistory, totalCount)
     }
 
     private val effectivePersonalVoiceFlow = combine(
@@ -488,6 +493,7 @@ class MobViewModel(
             activeConversationId = nav.activeId,
             isEphemeralSession = nav.isEphemeral,
             messages = hist.messages,
+            streamingMessage = hist.streamingMessage,
             historySearchQuery = hist.query,
             groupedHistory = hist.groupedHistory,
             totalSavedCount = hist.totalCount,
@@ -562,7 +568,7 @@ class MobViewModel(
                     gatewayUrl = effectiveGatewayUrl,
                     languageTag = prefs.language.localeTag
                 ) { recognizedText ->
-                    if (recognizedText.isNotBlank()) {
+                    if (recognizedText.isNotBlank() && !isSendingFlow.value) {
                         submitQuery(recognizedText)
                     }
                 }
@@ -575,7 +581,7 @@ class MobViewModel(
             gatewayUrl = effectiveGatewayUrl,
             languageTag = prefs.language.localeTag
         ) { recognizedText ->
-            if (recognizedText.isNotBlank()) {
+            if (recognizedText.isNotBlank() && !isSendingFlow.value) {
                 submitQuery(recognizedText)
             }
         }
@@ -601,6 +607,7 @@ class MobViewModel(
         activeRequestToken += 1L
         activeRequestJob?.cancel()
         activeRequestJob = null
+        streamingMessageFlow.value = null
         isSendingFlow.value = false
         overlayStateFlow.value = InteractionOverlayState.NONE
     }
@@ -647,6 +654,7 @@ class MobViewModel(
         activeRequestToken += 1L
         activeRequestJob?.cancel()
         activeRequestJob = null
+        streamingMessageFlow.value = null
         isSendingFlow.value = false
         overlayStateFlow.value = InteractionOverlayState.NONE
         errorMessageFlow.value = null
@@ -666,6 +674,7 @@ class MobViewModel(
         activeRequestToken += 1L
         activeRequestJob?.cancel()
         activeRequestJob = null
+        streamingMessageFlow.value = null
         isSendingFlow.value = false
         errorMessageFlow.value = null
         lastFailedPromptFlow.value = null
@@ -686,6 +695,7 @@ class MobViewModel(
                 activeRequestToken += 1L
                 activeRequestJob?.cancel()
                 activeRequestJob = null
+                streamingMessageFlow.value = null
                 isSendingFlow.value = false
                 overlayStateFlow.value = InteractionOverlayState.NONE
                 activeConversationIdFlow.value = null
@@ -706,6 +716,7 @@ class MobViewModel(
                 activeRequestToken += 1L
                 activeRequestJob?.cancel()
                 activeRequestJob = null
+                streamingMessageFlow.value = null
                 isSendingFlow.value = false
                 overlayStateFlow.value = InteractionOverlayState.NONE
                 activeConversationIdFlow.value = null
@@ -1657,12 +1668,14 @@ class MobViewModel(
 
         val requestToken = ++activeRequestToken
         activeRequestJob?.cancel()
+        streamingMessageFlow.value = null
         errorMessageFlow.value = null
         lastFailedPromptFlow.value = null
         voiceOutputService.stop()
 
         overlayStateFlow.value = InteractionOverlayState.THINKING
         isSendingFlow.value = true
+        destinationFlow.value = MobDestination.CONVERSATION
 
         activeRequestJob = viewModelScope.launch {
             try {
@@ -1745,14 +1758,45 @@ class MobViewModel(
                     rawHistory
                 }
 
+                val assistantMessageId = UUID.randomUUID().toString()
+                val assistantStartTimestamp = currentTimeMillisProvider()
+
                 val response = when (NetworkPrivacyBoundary.evaluateCloudAi(prefs)) {
                     is OutboundDecision.Allow -> {
-                        assistantService.sendMessage(
+                        var completed: AssistantResponse? = null
+                        assistantService.streamMessage(
                             userMessage = trimmed,
                             history = historyForAi,
                             preferredMode = prefs.preferredMode,
                             language = prefs.language
-                        )
+                        ).collect { event ->
+                            val currentUid = normalizeUid(authSessionProvider.authState.value.uid)
+                            if (requestToken != activeRequestToken ||
+                                activeConversationIdFlow.value != convId ||
+                                currentUid != startingUid
+                            ) {
+                                throw CancellationException("Active session changed while streaming")
+                            }
+                            when (event) {
+                                is AssistantStreamEvent.PartialReply -> {
+                                    if (event.text.isNotEmpty()) {
+                                        streamingMessageFlow.value = ChatMessage(
+                                            id = assistantMessageId,
+                                            conversationId = convId,
+                                            sender = MessageSender.MOB,
+                                            content = event.text,
+                                            mode = InteractionMode.CONVERSATION,
+                                            action = null,
+                                            timestamp = assistantStartTimestamp
+                                        )
+                                    }
+                                }
+                                is AssistantStreamEvent.Completed -> {
+                                    completed = event.response
+                                }
+                            }
+                        }
+                        completed ?: throw IllegalStateException("MOB received an empty response. Please try again.")
                     }
                     is OutboundDecision.BlockUseLocal -> {
                         LocalOfflineAssistant.handleLocally(
@@ -1768,7 +1812,7 @@ class MobViewModel(
                 }
 
                 val mobMsg = ChatMessage(
-                    id = UUID.randomUUID().toString(),
+                    id = assistantMessageId,
                     conversationId = convId,
                     sender = MessageSender.MOB,
                     content = response.reply,
@@ -1783,6 +1827,7 @@ class MobViewModel(
                     ephemeralMessagesFlow.value = ephemeralMessagesFlow.value + mobMsg
                 }
 
+                streamingMessageFlow.value = null
                 overlayStateFlow.value = InteractionOverlayState.NONE
                 destinationFlow.value = MobDestination.CONVERSATION
 
@@ -1806,12 +1851,14 @@ class MobViewModel(
             } catch (e: Exception) {
                 safeLogE("MOB assistant query failed", e)
                 if (requestToken == activeRequestToken) {
+                    streamingMessageFlow.value = null
                     lastFailedPromptFlow.value = trimmed
                     errorMessageFlow.value = sanitizeChatErrorMessage(e)
                     overlayStateFlow.value = InteractionOverlayState.NONE
                 }
             } finally {
                 if (requestToken == activeRequestToken) {
+                    streamingMessageFlow.value = null
                     isSendingFlow.value = false
                 }
             }
@@ -1878,6 +1925,7 @@ class MobViewModel(
         activeRequestToken += 1L
         activeRequestJob?.cancel()
         activeRequestJob = null
+        streamingMessageFlow.value = null
         isSendingFlow.value = false
         overlayStateFlow.value = InteractionOverlayState.NONE
         errorMessageFlow.value = null
@@ -1920,6 +1968,7 @@ class MobViewModel(
 
     private data class HistorySnapshot(
         val messages: List<ChatMessage>,
+        val streamingMessage: ChatMessage?,
         val query: String,
         val groupedHistory: List<GroupedHistorySection>,
         val totalCount: Int

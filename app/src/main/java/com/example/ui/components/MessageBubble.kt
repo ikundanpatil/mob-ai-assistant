@@ -66,7 +66,8 @@ fun MessageBubble(
     onRepeatOrSpeakClick: (String, String) -> Unit,
     onStopSpeakingClick: () -> Unit,
     onDeviceActionClick: (DeviceAction) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isStreaming: Boolean = false
 ) {
     val isUser = message.sender == MessageSender.USER
     val borderWidth = if (highContrastBorders) 1.5.dp else 1.dp
@@ -148,100 +149,107 @@ fun MessageBubble(
                     .background(MobSurface)
                     .border(borderWidth, borderColor, cardShape)
                     .padding(horizontal = 18.dp, vertical = 16.dp)
-                    .testTag("mob_message_bubble")
+                    .testTag(if (isStreaming) "streaming_mob_message_bubble" else "mob_message_bubble")
             ) {
                 FormattedAssistantMessageBody(content = message.content)
 
-                val action = message.action
-                if (action != null && action.type != DeviceActionType.NONE) {
-                    Spacer(modifier = Modifier.height(14.dp))
-                    Button(
-                        onClick = { onDeviceActionClick(action) },
-                        shape = RoundedCornerShape(999.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MobAccentLavender,
-                            contentColor = MobInkOnAccent
-                        ),
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("device_action_button")
-                    ) {
-                        val actionIcon = when (action.type) {
-                            DeviceActionType.DIAL_PHONE -> Icons.Outlined.Call
-                            DeviceActionType.SET_ALARM -> Icons.Outlined.Alarm
-                            DeviceActionType.CREATE_REMINDER -> Icons.AutoMirrored.Outlined.EventNote
-                            DeviceActionType.OPEN_MAPS -> Icons.Outlined.Place
-                            DeviceActionType.NONE -> Icons.Outlined.Call
-                        }
-                        Icon(
-                            imageVector = actionIcon,
-                            contentDescription = null,
-                            modifier = Modifier
-                                .padding(end = 8.dp)
-                                .size(18.dp)
-                        )
-                        Text(
-                            text = action.label,
-                            style = MaterialTheme.typography.labelLarge
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(12.dp))
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (isSpeaking) {
+                if (isStreaming) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    ThinkingDotsIndicator(
+                        modifier = Modifier.testTag("streaming_bubble_indicator")
+                    )
+                } else {
+                    val action = message.action
+                    if (action != null && action.type != DeviceActionType.NONE) {
+                        Spacer(modifier = Modifier.height(14.dp))
                         Button(
-                            onClick = onStopSpeakingClick,
+                            onClick = { onDeviceActionClick(action) },
                             shape = RoundedCornerShape(999.dp),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = MobAccentLavender,
                                 contentColor = MobInkOnAccent
                             ),
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
-                                .testTag("stop_speaking_button_${message.id}")
+                                .testTag("device_action_button")
+                        ) {
+                            val actionIcon = when (action.type) {
+                                DeviceActionType.DIAL_PHONE -> Icons.Outlined.Call
+                                DeviceActionType.SET_ALARM -> Icons.Outlined.Alarm
+                                DeviceActionType.CREATE_REMINDER -> Icons.AutoMirrored.Outlined.EventNote
+                                DeviceActionType.OPEN_MAPS -> Icons.Outlined.Place
+                                DeviceActionType.NONE -> Icons.Outlined.Call
+                            }
+                            Icon(
+                                imageVector = actionIcon,
+                                contentDescription = null,
+                                modifier = Modifier
+                                    .padding(end = 8.dp)
+                                    .size(18.dp)
+                            )
+                            Text(
+                                text = action.label,
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (isSpeaking) {
+                            Button(
+                                onClick = onStopSpeakingClick,
+                                shape = RoundedCornerShape(999.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MobAccentLavender,
+                                    contentColor = MobInkOnAccent
+                                ),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("stop_speaking_button_${message.id}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Stop,
+                                    contentDescription = null,
+                                    modifier = Modifier
+                                        .padding(end = 6.dp)
+                                        .size(16.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.stop_action),
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = { onRepeatOrSpeakClick(message.content, message.id) },
+                            shape = RoundedCornerShape(999.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = MobTextSecondary
+                            ),
+                            border = BorderStroke(borderWidth, MobDivider),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("repeat_message_button_${message.id}")
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Stop,
-                                contentDescription = null,
+                                imageVector = Icons.Outlined.Replay,
+                                contentDescription = stringResource(R.string.cd_speak_message),
                                 modifier = Modifier
                                     .padding(end = 6.dp)
                                     .size(16.dp)
                             )
                             Text(
-                                text = stringResource(R.string.stop_action),
+                                text = stringResource(R.string.repeat_action),
                                 style = MaterialTheme.typography.labelMedium
                             )
                         }
-                    }
-
-                    OutlinedButton(
-                        onClick = { onRepeatOrSpeakClick(message.content, message.id) },
-                        shape = RoundedCornerShape(999.dp),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            contentColor = MobTextSecondary
-                        ),
-                        border = BorderStroke(borderWidth, MobDivider),
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("repeat_message_button_${message.id}")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Replay,
-                            contentDescription = stringResource(R.string.cd_speak_message),
-                            modifier = Modifier
-                                .padding(end = 6.dp)
-                                .size(16.dp)
-                        )
-                        Text(
-                            text = stringResource(R.string.repeat_action),
-                            style = MaterialTheme.typography.labelMedium
-                        )
                     }
                 }
             }

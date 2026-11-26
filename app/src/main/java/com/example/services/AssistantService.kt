@@ -19,6 +19,9 @@ import com.google.firebase.ai.type.generationConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import java.io.IOException
@@ -31,6 +34,11 @@ data class AssistantResponse(
     val mode: InteractionMode,
     val action: DeviceAction? = null
 )
+
+sealed interface AssistantStreamEvent {
+    data class PartialReply(val text: String) : AssistantStreamEvent
+    data class Completed(val response: AssistantResponse) : AssistantStreamEvent
+}
 
 class FirebaseNotConfiguredException(
     message: String,
@@ -50,6 +58,17 @@ interface AssistantService {
         preferredMode: InteractionMode,
         language: MobLanguage = MobLanguage.ENGLISH
     ): AssistantResponse
+
+    fun streamMessage(
+        userMessage: String,
+        history: List<ChatMessage>,
+        preferredMode: InteractionMode,
+        language: MobLanguage = MobLanguage.ENGLISH
+    ): Flow<AssistantStreamEvent> = flow {
+        val response = sendMessage(userMessage, history, preferredMode, language)
+        emit(AssistantStreamEvent.PartialReply(response.reply))
+        emit(AssistantStreamEvent.Completed(response))
+    }
 }
 
 class FirebaseAssistantService internal constructor(
@@ -61,7 +80,9 @@ class FirebaseAssistantService internal constructor(
         } else {
             isFirebaseInitialized()
         }
-    }
+    },
+    private val rawStreamProvider: ((prompt: String, history: List<ChatMessage>) -> Flow<String>)? = null,
+    private val streamTimeoutMs: Long = STREAM_TIMEOUT_MS
 ) : AssistantService {
 
     constructor(context: Context) : this(
@@ -155,22 +176,12 @@ class FirebaseAssistantService internal constructor(
             val role = if (msg.sender == MessageSender.USER) "user" else "model"
             content(role) { text(msg.content) }
         }
-
-        val modeHint = when (preferredMode) {
-            InteractionMode.AUTO -> ""
-            InteractionMode.COMMAND -> "\n[User preference: Prefer COMMAND mode and direct Android actions whenever applicable.]"
-            InteractionMode.CONVERSATION -> "\n[User preference: Prefer CONVERSATION mode with clear step-by-step guidance.]"
-        }
-        val languageHint = if (language != MobLanguage.ENGLISH) {
-            "\n[Reply in ${language.label} unless the user explicitly writes in another language.]"
-        } else {
-            ""
-        }
+        val fullPrompt = buildPromptWithHints(userMessage, preferredMode, language)
 
         return try {
-            val response = withTimeout(60_000L) {
+            val response = withTimeout(streamTimeoutMs) {
                 val chat = model.startChat(history = recentHistory)
-                chat.sendMessage(userMessage + modeHint + languageHint)
+                chat.sendMessage(fullPrompt)
             }
             val rawJson = response.text?.trim()
                 ?: throw IllegalStateException("MOB received an empty response. Please try again.")
@@ -187,6 +198,84 @@ class FirebaseAssistantService internal constructor(
             safeLogE("Firebase AI generation failed", e)
             throw IllegalStateException(mapUserFacingAiError(e), e)
         }
+    }
+
+    override fun streamMessage(
+        userMessage: String,
+        history: List<ChatMessage>,
+        preferredMode: InteractionMode,
+        language: MobLanguage
+    ): Flow<AssistantStreamEvent> = flow {
+        if (!firebaseAvailabilityChecker()) {
+            safeLogE("Firebase AI Logic unavailable: default FirebaseApp is not initialized (missing app/google-services.json).")
+            throw FirebaseNotConfiguredException(CLOUD_AI_UNCONFIGURED_MESSAGE)
+        }
+
+        val fullPrompt = buildPromptWithHints(userMessage, preferredMode, language)
+        val rawBuffer = StringBuilder()
+        var lastEmittedReply = ""
+
+        try {
+            withTimeout(streamTimeoutMs) {
+                val chunkFlow = if (rawStreamProvider != null) {
+                    rawStreamProvider.invoke(fullPrompt, history.takeLast(12))
+                } else {
+                    val recentHistory = history.takeLast(12).map { msg ->
+                        val role = if (msg.sender == MessageSender.USER) "user" else "model"
+                        content(role) { text(msg.content) }
+                    }
+                    val chat = model.startChat(history = recentHistory)
+                    chat.sendMessageStream(fullPrompt).map { chunk -> chunk.text.orEmpty() }
+                }
+
+                chunkFlow.collect { chunkText ->
+                    if (chunkText.isNotEmpty()) {
+                        rawBuffer.append(chunkText)
+                        val partialReply = StructuredJsonReplyExtractor.extractPartialReply(rawBuffer.toString())
+                        if (!partialReply.isNullOrEmpty() && partialReply != lastEmittedReply) {
+                            lastEmittedReply = partialReply
+                            emit(AssistantStreamEvent.PartialReply(partialReply))
+                        }
+                    }
+                }
+            }
+
+            val rawJson = rawBuffer.toString().trim()
+            if (rawJson.isEmpty()) {
+                throw IllegalStateException("MOB received an empty response. Please try again.")
+            }
+
+            val parsed = parseStructuredResponse(rawJson)
+            emit(AssistantStreamEvent.Completed(parsed))
+        } catch (e: TimeoutCancellationException) {
+            safeLogE("Firebase AI streaming request timed out", e)
+            throw IllegalStateException("MOB took too long to respond. Please check your connection and try again.", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: FirebaseNotConfiguredException) {
+            throw e
+        } catch (e: Exception) {
+            safeLogE("Firebase AI streaming failed", e)
+            throw IllegalStateException(mapUserFacingAiError(e), e)
+        }
+    }
+
+    private fun buildPromptWithHints(
+        userMessage: String,
+        preferredMode: InteractionMode,
+        language: MobLanguage
+    ): String {
+        val modeHint = when (preferredMode) {
+            InteractionMode.AUTO -> ""
+            InteractionMode.COMMAND -> "\n[User preference: Prefer COMMAND mode and direct Android actions whenever applicable.]"
+            InteractionMode.CONVERSATION -> "\n[User preference: Prefer CONVERSATION mode with clear step-by-step guidance.]"
+        }
+        val languageHint = if (language != MobLanguage.ENGLISH) {
+            "\n[Reply in ${language.label} unless the user explicitly writes in another language.]"
+        } else {
+            ""
+        }
+        return userMessage + modeHint + languageHint
     }
 
     internal fun mapUserFacingAiError(error: Throwable): String {
@@ -356,10 +445,181 @@ class FirebaseAssistantService internal constructor(
 
     companion object {
         private const val TAG = "FirebaseAssistantSvc"
+        const val STREAM_TIMEOUT_MS = 60_000L
         const val CLOUD_AI_UNCONFIGURED_MESSAGE =
             "Cloud AI is unavailable because Firebase isn’t configured for this build (missing app/google-services.json). Turn off Cloud AI in Settings → Account & Privacy to use offline phone commands."
         const val CLOUD_AI_APP_CHECK_MESSAGE =
             "Cloud AI verification (Firebase App Check) is not active for this build. Check your Firebase App Check setup, or turn off Cloud AI in Settings → Account & Privacy for offline commands."
+    }
+}
+
+/**
+ * Incrementally extracts the top-level `"reply"` string field from a streaming JSON object
+ * without requiring complete JSON and without flashing incomplete escape sequences.
+ */
+internal object StructuredJsonReplyExtractor {
+
+    fun extractPartialReply(rawInput: String): String? {
+        var i = skipWhitespaceAndFence(rawInput)
+        val n = rawInput.length
+        if (i >= n || rawInput[i] != '{') return null
+        i++
+
+        while (i < n) {
+            i = skipWhitespace(rawInput, i)
+            if (i >= n || rawInput[i] == '}') return null
+            if (rawInput[i] != '"') return null
+
+            val keyEndAndText = readCompleteJsonString(rawInput, i) ?: return null
+            val key = keyEndAndText.first
+            i = skipWhitespace(rawInput, keyEndAndText.second)
+            if (i >= n || rawInput[i] != ':') return null
+            i = skipWhitespace(rawInput, i + 1)
+            if (i >= n) return null
+
+            if (key == "reply" && rawInput[i] == '"') {
+                return readPartialJsonString(rawInput, i).trimStart()
+            }
+
+            i = skipJsonValue(rawInput, i) ?: return null
+            i = skipWhitespace(rawInput, i)
+            if (i >= n) return null
+            when (rawInput[i]) {
+                ',' -> i++
+                '}' -> return null
+                else -> return null
+            }
+        }
+        return null
+    }
+
+    private fun skipWhitespaceAndFence(s: String): Int {
+        var i = skipWhitespace(s, 0)
+        if (s.startsWith("```", startIndex = i)) {
+            val nl = s.indexOf('\n', startIndex = i)
+            if (nl < 0) return s.length
+            i = skipWhitespace(s, nl + 1)
+        }
+        return i
+    }
+
+    private fun skipWhitespace(s: String, start: Int): Int {
+        var i = start
+        while (i < s.length && s[i].isWhitespace()) i++
+        return i
+    }
+
+    private fun readCompleteJsonString(s: String, openQuoteIdx: Int): Pair<String, Int>? {
+        val sb = StringBuilder()
+        var i = openQuoteIdx + 1
+        while (i < s.length) {
+            val c = s[i]
+            when {
+                c == '"' -> return sb.toString() to (i + 1)
+                c == '\\' -> {
+                    val consumed = appendEscape(s, i, sb) ?: return null
+                    i += consumed
+                }
+                else -> {
+                    sb.append(c)
+                    i++
+                }
+            }
+        }
+        return null
+    }
+
+    private fun readPartialJsonString(s: String, openQuoteIdx: Int): String {
+        val sb = StringBuilder()
+        var i = openQuoteIdx + 1
+        while (i < s.length) {
+            val c = s[i]
+            when {
+                c == '"' -> return sb.toString()
+                c == '\\' -> {
+                    val consumed = appendEscape(s, i, sb) ?: break
+                    i += consumed
+                }
+                else -> {
+                    sb.append(c)
+                    i++
+                }
+            }
+        }
+        return sb.toString()
+    }
+
+    /**
+     * Decodes a JSON escape sequence starting at backslash index [escIdx], returning characters
+     * consumed or null if the escape sequence is incomplete at EOF.
+     */
+    private fun appendEscape(s: String, escIdx: Int, out: StringBuilder): Int? {
+        if (escIdx + 1 >= s.length) return null
+        return when (val next = s[escIdx + 1]) {
+            '"' -> { out.append('"'); 2 }
+            '\\' -> { out.append('\\'); 2 }
+            '/' -> { out.append('/'); 2 }
+            'b' -> { out.append('\b'); 2 }
+            'f' -> { out.append('\u000C'); 2 }
+            'n' -> { out.append('\n'); 2 }
+            'r' -> { out.append('\r'); 2 }
+            't' -> { out.append('\t'); 2 }
+            'u' -> {
+                if (escIdx + 5 >= s.length) return null
+                val hex = s.substring(escIdx + 2, escIdx + 6)
+                val code = hex.toIntOrNull(16)
+                if (code != null) {
+                    out.append(code.toChar())
+                } else {
+                    out.append("\\u").append(hex)
+                }
+                6
+            }
+            else -> { out.append(next); 2 }
+        }
+    }
+
+    private fun skipJsonValue(s: String, start: Int): Int? {
+        val n = s.length
+        if (start >= n) return null
+        return when (s[start]) {
+            '"' -> skipJsonString(s, start)
+            '{', '[' -> {
+                var depth = 1
+                var i = start + 1
+                while (i < n && depth > 0) {
+                    when (s[i]) {
+                        '"' -> i = skipJsonString(s, i) ?: return null
+                        '{', '[' -> { depth++; i++ }
+                        '}', ']' -> { depth--; i++ }
+                        else -> i++
+                    }
+                }
+                if (depth == 0) i else null
+            }
+            else -> {
+                var i = start
+                while (i < n && s[i] != ',' && s[i] != '}' && !s[i].isWhitespace()) {
+                    i++
+                }
+                if (i >= n) null else i
+            }
+        }
+    }
+
+    private fun skipJsonString(s: String, openQuoteIdx: Int): Int? {
+        var i = openQuoteIdx + 1
+        while (i < s.length) {
+            when (s[i]) {
+                '"' -> return i + 1
+                '\\' -> {
+                    if (i + 1 >= s.length) return null
+                    i += 2
+                }
+                else -> i++
+            }
+        }
+        return null
     }
 }
 
