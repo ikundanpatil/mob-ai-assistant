@@ -617,6 +617,7 @@ fun MobApp(viewModel: MobViewModel) {
                         onSelectSttProvider = viewModel::setSttProvider,
                         onSelectTtsProvider = viewModel::setTtsProvider,
                         onVoiceGatewayUrlChange = viewModel::setVoiceGatewayUrl,
+                        onAiBackendUrlChange = viewModel::setAiBackendUrl,
                         onSelectLanguage = viewModel::setLanguage,
                         onToggleNotifications = viewModel::setNotificationsEnabled,
                         onSelectTextScale = viewModel::setTextScale,

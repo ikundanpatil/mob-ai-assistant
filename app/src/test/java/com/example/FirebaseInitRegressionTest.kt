@@ -10,8 +10,8 @@ import com.example.ai.isFirebaseInitialized
 import com.example.auth.FirebaseAuthManager
 import com.example.model.InteractionMode
 import com.example.model.MobLanguage
-import com.example.services.FirebaseAssistantService
-import com.example.services.FirebaseNotConfiguredException
+import com.example.services.BackendNotConfiguredException
+import com.example.services.FastApiAssistantService
 import com.example.services.VoiceGatewayClient
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
@@ -65,8 +65,8 @@ class FirebaseInitRegressionTest {
         // VoiceGatewayClient token fetch safely returns null when unconfigured
         assertNull(VoiceGatewayClient.fetchFirebaseAppCheckToken(forceRefresh = false))
 
-        // FirebaseAssistantService fails cleanly with plain-language FirebaseNotConfiguredException
-        val assistant = FirebaseAssistantService(context)
+        // FastApiAssistantService does not depend on Firebase; missing backend URL throws BackendNotConfiguredException
+        val assistant = FastApiAssistantService(backendUrlProvider = { "" })
         try {
             assistant.sendMessage(
                 userMessage = "Hello MOB",
@@ -74,10 +74,11 @@ class FirebaseInitRegressionTest {
                 preferredMode = InteractionMode.AUTO,
                 language = MobLanguage.ENGLISH
             )
-            fail("Expected FirebaseNotConfiguredException when google-services.json is missing")
-        } catch (e: FirebaseNotConfiguredException) {
+            fail("Expected BackendNotConfiguredException when FastAPI backend URL is empty")
+        } catch (e: BackendNotConfiguredException) {
             val msg = e.message.orEmpty()
-            assertTrue(msg.contains("google-services.json"))
+            assertTrue(msg.contains("Assistant Preferences", ignoreCase = true))
+            assertFalse(msg.contains("App Check", ignoreCase = true))
             assertFalse(msg.contains("Default FirebaseApp is not initialized"))
         }
     }
@@ -115,15 +116,15 @@ class FirebaseInitRegressionTest {
     }
 
     @Test
-    fun `mapUserFacingAiError never exposes raw FirebaseApp SDK exception text`() {
-        val assistant = FirebaseAssistantService()
+    fun `mapUserFacingAiError never exposes App Check or FirebaseApp SDK exception text`() {
+        val assistant = FastApiAssistantService()
         val mapped = assistant.mapUserFacingAiError(
             IllegalStateException(
-                "Default FirebaseApp is not initialized in this process com.aistudio.mobassistant.vkpqzm. Make sure to call FirebaseApp.initializeApp(Context) first."
+                "Default FirebaseApp is not initialized in this process."
             )
         )
-        assertEquals(FirebaseAssistantService.CLOUD_AI_UNCONFIGURED_MESSAGE, mapped)
         assertFalse(mapped.contains("Default FirebaseApp is not initialized"))
+        assertFalse(mapped.contains("App Check", ignoreCase = true))
     }
 
     @Test

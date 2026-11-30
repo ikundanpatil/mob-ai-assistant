@@ -67,7 +67,7 @@
     <string name="help_support_commands_body">\u2022 \u201cCall Rahul\u201d or \u201cDial 9876543210\u201d\n\u2022 \u201cRemind me to take medicine at 8 PM\u201d\n\u2022 \u201cDirections to nearby pharmacy\u201d\n\u2022 \u201cHow do I pay with UPI?\u201d</string>
     <string name="help_support_privacy_tip">If microphone access is denied or offline mode is active, you can always type in Chat or adjust settings in Permissions and Account &amp; Privacy.</string>
     <string name="privacy_policy_summary_title">How MOB Protects Your Data</string>
-    <string name="privacy_policy_summary_body">Conversations stored on this device are encrypted using AES-256-GCM via Android Keystore. Raw microphone audio is never saved locally. Cloud AI reasoning (Firebase AI Logic), optional Cloud Voice Providers (Voice Gateway), and encrypted Google Drive backups (appDataFolder) each require your explicit consent or sign-in.</string>
+    <string name="privacy_policy_summary_body">Conversations stored on this device are encrypted using AES-256-GCM via Android Keystore. Raw microphone audio is never saved locally. Cloud AI reasoning (MOB Cloud AI Backend), optional Cloud Voice Providers (Voice Gateway), and encrypted Google Drive backups (appDataFolder) each require your explicit consent or sign-in.</string>
     <string name="voice_cloning_sign_in_required">Sign in with Google in Account settings before creating or managing custom ElevenLabs voice clones.</string>
 
     <!-- Interaction & voice modes -->
@@ -245,6 +245,15 @@
     <string name="settings_section_language">Language</string>
     <string name="settings_language_desc">Preferred speech and reply language</string>
 
+    <string name="settings_ai_backend_section">Cloud AI Backend</string>
+    <string name="settings_ai_backend_url_label">MOB Cloud AI Server URL</string>
+    <string name="settings_ai_backend_url_desc">HTTPS URL of your MOB FastAPI backend for NVIDIA AI streaming responses. Leave blank to use the build default when configured, or turn off Cloud AI in Account &amp; Privacy for offline commands.</string>
+    <string name="settings_ai_backend_url_placeholder">https://mob-backend.example.com</string>
+    <string name="settings_ai_backend_url_valid">Valid Cloud AI backend URL. Requests stream over /v1/ai/chat without Firebase Gemini or App Check.</string>
+    <string name="settings_ai_backend_url_invalid">Please enter a valid https:// URL (local HTTP hosts are allowed in debug builds only).</string>
+    <string name="settings_ai_backend_build_default">Using build default backend URL: %1$s</string>
+    <string name="settings_ai_backend_not_configured">No Cloud AI backend URL is configured yet. Enter your FastAPI server URL above, or turn off Cloud AI in Account &amp; Privacy to use offline commands.</string>
+
     <string name="settings_section_notifications">Notifications</string>
     <string name="settings_reminder_alerts_label">Reminder alerts</string>
     <string name="settings_reminder_alerts_desc">Allow MOB to prepare reminder notifications when granted by Android.</string>
@@ -279,8 +288,8 @@
     <string name="privacy_save_history_on">Saved privately on this device (%1$d chats). Turn off to keep new chats temporary.</string>
     <string name="privacy_save_history_off">Paused — new chats stay in temporary memory and disappear when cleared or closed.</string>
 
-    <string name="privacy_cloud_ai_label">Cloud AI Assistant (Firebase AI Logic)</string>
-    <string name="privacy_cloud_ai_desc">When on, MOB sends your typed or spoken prompt and recent conversation context to Firebase AI Logic for reasoning. When off, MOB handles supported commands offline on-device with zero cloud requests.</string>
+    <string name="privacy_cloud_ai_label">Cloud AI Assistant (MOB Backend)</string>
+    <string name="privacy_cloud_ai_desc">When on, MOB sends your typed or spoken prompt and recent conversation context to your MOB Cloud AI backend (FastAPI + NVIDIA) for reasoning. When off, MOB handles supported commands offline on-device with zero cloud requests.</string>
     <string name="privacy_cloud_voice_label">Cloud Voice Providers (Voice Gateway)</string>
     <string name="privacy_cloud_voice_desc">Opt-in consent to send live microphone audio or response text to your configured HTTPS Voice Gateway (ElevenLabs). Off by default — Android on-device STT/TTS runs locally without credentials.</string>
     <string name="privacy_voice_disclosure_title">Audio &amp; Cloud Provider Disclosure</string>

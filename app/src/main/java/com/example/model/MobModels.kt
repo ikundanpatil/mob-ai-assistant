@@ -214,7 +214,8 @@ data class UserPreferences(
     val lastBackupTimestampMs: Long = 0L,
     val lastBackupSizeBytes: Long = 0L,
     val lastBackupStatus: String = "",
-    val hasRecoveryCredential: Boolean = false
+    val hasRecoveryCredential: Boolean = false,
+    val aiBackendUrl: String = ""
 )
 
 data class SuggestedCommand(

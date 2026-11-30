@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Debug-only: permits local LAN / localhost / 10.0.2.2 FastAPI dev server testing over HTTP.
+         Release builds keep Android's default usesCleartextTraffic="false" (HTTPS-only). -->
+    <application android:usesCleartextTraffic="true" />
+</manifest>

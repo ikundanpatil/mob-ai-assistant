@@ -29,10 +29,16 @@ import com.example.model.TextScaleOption
 import com.example.model.TtsProviderMode
 import com.example.model.UserPreferences
 import com.example.model.VoiceProfile
+import com.example.services.AiProviderException
+import com.example.services.AssistantContextSnapshot
 import com.example.services.AssistantResponse
 import com.example.services.AssistantService
 import com.example.services.AssistantStreamEvent
-import com.example.services.FirebaseAssistantService
+import com.example.services.BackendAuthenticationException
+import com.example.services.BackendNotConfiguredException
+import com.example.services.BackendTimeoutException
+import com.example.services.BackendUnavailableException
+import com.example.services.FastApiAssistantService
 import com.example.services.SpeechService
 import com.example.services.SpeechState
 import com.example.services.StructuredJsonReplyExtractor
@@ -45,6 +51,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -75,8 +82,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
 import java.util.concurrent.atomic.AtomicInteger
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -137,39 +154,64 @@ class Phase3StreamingTest {
     }
 
     @Test
-    fun `FirebaseAssistantService streamMessage emits progressive PartialReply events and validated Completed response`() = runTest(testDispatcher) {
-        val chunks = listOf(
-            "{\"mode\":\"COMMAND\",",
-            "\"actionType\":\"SET_ALARM\",",
-            "\"actionLabel\":\"Set Alarm\",",
-            "\"reply\":\"Setting your ",
-            "alarm for ",
-            "8:00 PM.\\nRest well.\",",
-            "\"actionPayload\":\"20:00|Take medicine\"}"
-        )
-        val service = FirebaseAssistantService(
-            firebaseAvailabilityChecker = { true },
-            rawStreamProvider = { _, _ ->
-                flow {
-                    for (chunk in chunks) {
-                        emit(chunk)
-                    }
-                }
+    fun `FastApiAssistantService streamMessage parses SSE keepalive delta final events and posts FastAPI contract payload`() = runTest(testDispatcher) {
+        var capturedUrl = ""
+        var capturedBody = ""
+        val sseBody = buildString {
+            append(": keepalive\n\n")
+            append("event: delta\n")
+            append("""data: {"delta":"Setting your ","reply":"Setting your "}""").append("\n\n")
+            append("event: delta\n")
+            append("""data: {"delta":"alarm for 8:00 PM.","reply":"Setting your alarm for 8:00 PM.\nRest well."}""").append("\n\n")
+            append("event: final\n")
+            append("""data: {"reply":"Setting your alarm for 8:00 PM.\nRest well.","mode":"COMMAND","actionType":"SET_ALARM","actionLabel":"Set Alarm","actionPayload":{"hour":20,"minute":0,"time24":"20:00","label":"Take medicine"}}""").append("\n\n")
+        }
+
+        val httpClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                capturedUrl = req.url.toString()
+                val buf = Buffer()
+                req.body?.writeTo(buf)
+                capturedBody = buf.readUtf8()
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(sseBody.toResponseBody("text/event-stream; charset=utf-8".toMediaType()))
+                    .build()
             }
+            .build()
+
+        val service = FastApiAssistantService(
+            httpClient = httpClient,
+            backendUrlProvider = { "https://mob-api.example.com/" },
+            contextSnapshotProvider = {
+                AssistantContextSnapshot(userName = "Asha", timezone = "Asia/Kolkata", locale = "en-IN")
+            },
+            ioDispatcher = testDispatcher
         )
 
         val events = service.streamMessage(
             userMessage = "Remind me to take medicine at 8 PM",
-            history = emptyList(),
+            history = listOf(
+                ChatMessage("m0", "c1", MessageSender.USER, "Hi MOB"),
+                ChatMessage("m1", "c1", MessageSender.MOB, "Hello Asha!")
+            ),
             preferredMode = InteractionMode.AUTO,
-            language = MobLanguage.ENGLISH
+            language = MobLanguage.ENGLISH_IN
         ).toList()
+
+        assertEquals("https://mob-api.example.com/v1/ai/chat", capturedUrl)
+        assertTrue(capturedBody.contains("\"language\":\"english_in\""))
+        assertTrue(capturedBody.contains("\"user_name\":\"Asha\""))
+        assertTrue(capturedBody.contains("\"role\":\"assistant\""))
 
         val partials = events.filterIsInstance<AssistantStreamEvent.PartialReply>().map { it.text }
         assertEquals(
             listOf(
                 "Setting your ",
-                "Setting your alarm for ",
                 "Setting your alarm for 8:00 PM.\nRest well."
             ),
             partials
@@ -183,73 +225,124 @@ class Phase3StreamingTest {
     }
 
     @Test
-    fun `FirebaseAssistantService streamMessage handles malformed JSON empty reply timeout and cancellation`() = runTest(testDispatcher) {
-        // 1. Malformed truncated JSON
-        val malformedService = FirebaseAssistantService(
-            firebaseAvailabilityChecker = { true },
-            rawStreamProvider = { _, _ -> flowOf("{\"reply\":\"Incomplete") }
-        )
-        val malformedError = runCatching {
-            malformedService.streamMessage("hi", emptyList(), InteractionMode.AUTO).toList()
-        }.exceptionOrNull()
-        assertNotNull(malformedError)
-        assertTrue(malformedError is IllegalStateException)
-
-        // 2. Empty stream
-        val emptyService = FirebaseAssistantService(
-            firebaseAvailabilityChecker = { true },
-            rawStreamProvider = { _, _ -> flowOf("", "   ") }
-        )
-        val emptyError = runCatching {
-            emptyService.streamMessage("hi", emptyList(), InteractionMode.AUTO).toList()
-        }.exceptionOrNull()
-        assertTrue(emptyError is IllegalStateException)
-        assertTrue(emptyError?.message.orEmpty().contains("empty response", ignoreCase = true))
-
-        // 3. Stream timeout
-        val timeoutService = FirebaseAssistantService(
-            firebaseAvailabilityChecker = { true },
-            rawStreamProvider = { _, _ ->
-                flow {
-                    emit("{\"reply\":\"Hold on...")
-                    delay(5_000L)
-                }
-            },
-            streamTimeoutMs = 500L
-        )
-        var capturedTimeoutErr: Throwable? = null
-        val timeoutJob = launch {
-            capturedTimeoutErr = runCatching {
-                timeoutService.streamMessage("hi", emptyList(), InteractionMode.AUTO).toList()
-            }.exceptionOrNull()
+    fun `FastApiAssistantService classifies backend unavailable auth failure timeout and AI provider errors`() = runTest(testDispatcher) {
+        fun serviceFor(url: String = "https://mob-api.example.com", handler: (Interceptor.Chain) -> Response): FastApiAssistantService {
+            val client = OkHttpClient.Builder().addInterceptor(Interceptor { chain -> handler(chain) }).build()
+            return FastApiAssistantService(
+                httpClient = client,
+                backendUrlProvider = { url },
+                ioDispatcher = testDispatcher
+            )
         }
-        advanceTimeBy(600L)
-        advanceUntilIdle()
-        timeoutJob.join()
-        assertTrue(capturedTimeoutErr is IllegalStateException)
-        assertTrue(capturedTimeoutErr?.message.orEmpty().contains("too long", ignoreCase = true))
 
-        // 4. CancellationException must propagate directly
-        val gate = CompletableDeferred<Unit>()
-        val cancelService = FirebaseAssistantService(
-            firebaseAvailabilityChecker = { true },
-            rawStreamProvider = { _, _ ->
-                flow {
-                    emit("{\"reply\":\"Partial")
-                    gate.await()
-                }
-            }
-        )
+        // 1. Unconfigured URL
+        val unconfiguredErr = runCatching {
+            serviceFor(url = "") { error("unused") }.streamMessage("hi", emptyList(), InteractionMode.AUTO).toList()
+        }.exceptionOrNull()
+        assertTrue(unconfiguredErr is BackendNotConfiguredException)
+
+        // 2. Backend unreachable (ConnectException)
+        val offlineErr = runCatching {
+            serviceFor { throw ConnectException("Connection refused") }
+                .streamMessage("hi", emptyList(), InteractionMode.AUTO).toList()
+        }.exceptionOrNull()
+        assertTrue(offlineErr is BackendUnavailableException)
+
+        // 3. Authentication failure (HTTP 401)
+        val authErr = runCatching {
+            serviceFor { chain ->
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(401)
+                    .message("Unauthorized")
+                    .body("""{"detail":"Invalid token"}""".toResponseBody("application/json".toMediaType()))
+                    .build()
+            }.streamMessage("hi", emptyList(), InteractionMode.AUTO).toList()
+        }.exceptionOrNull()
+        assertTrue(authErr is BackendAuthenticationException)
+
+        // 4. Timeout (SocketTimeoutException)
+        val timeoutErr = runCatching {
+            serviceFor { throw SocketTimeoutException("Read timed out") }
+                .streamMessage("hi", emptyList(), InteractionMode.AUTO).toList()
+        }.exceptionOrNull()
+        assertTrue(timeoutErr is BackendTimeoutException)
+
+        // 5. AI provider HTTP 503 nvidia_not_configured & SSE event: error
+        val provider503Err = runCatching {
+            serviceFor { chain ->
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(503)
+                    .message("Service Unavailable")
+                    .body("""{"detail":{"code":"nvidia_not_configured","message":"Missing key"}}""".toResponseBody("application/json".toMediaType()))
+                    .build()
+            }.streamMessage("hi", emptyList(), InteractionMode.AUTO).toList()
+        }.exceptionOrNull()
+        assertTrue(provider503Err is AiProviderException)
+        assertTrue(provider503Err?.message.orEmpty().contains("NVIDIA", ignoreCase = true))
+
+        val sseErrorBody = "event: error\ndata: {\"code\":\"nvidia_upstream_error\",\"message\":\"Upstream NVIDIA error\"}\n\n"
+        val sseProviderErr = runCatching {
+            serviceFor { chain ->
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(sseErrorBody.toResponseBody("text/event-stream".toMediaType()))
+                    .build()
+            }.streamMessage("hi", emptyList(), InteractionMode.AUTO).toList()
+        }.exceptionOrNull()
+        assertTrue(sseProviderErr is AiProviderException)
+        assertFalse(sseProviderErr?.message.orEmpty().contains("App Check", ignoreCase = true))
+
+        // 6. Malformed final JSON
+        val malformedBody = "event: final\ndata: {\"reply\":\n\n"
+        val malformedErr = runCatching {
+            serviceFor { chain ->
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(malformedBody.toResponseBody("text/event-stream".toMediaType()))
+                    .build()
+            }.streamMessage("hi", emptyList(), InteractionMode.AUTO).toList()
+        }.exceptionOrNull()
+        assertTrue(malformedErr is AiProviderException)
+
+        // 7. Incomplete stream (EOF without final)
+        val eofBody = "event: delta\ndata: {\"delta\":\"Hi\",\"reply\":\"Hi\"}\n\n"
+        val eofErr = runCatching {
+            serviceFor { chain ->
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(eofBody.toResponseBody("text/event-stream".toMediaType()))
+                    .build()
+            }.streamMessage("hi", emptyList(), InteractionMode.AUTO).toList()
+        }.exceptionOrNull()
+        assertTrue(eofErr is AiProviderException)
+
+        // 8. CancellationException propagates directly
+        var cancelJob: Job? = null
+        val cancelSvc = serviceFor {
+            cancelJob?.cancel(CancellationException("user cancelled"))
+            throw IOException("Canceled")
+        }
         var capturedCancel: Throwable? = null
-        val cancelJob = launch {
+        cancelJob = launch {
             try {
-                cancelService.streamMessage("hi", emptyList(), InteractionMode.AUTO).collect()
+                cancelSvc.streamMessage("hi", emptyList(), InteractionMode.AUTO).collect()
             } catch (t: Throwable) {
                 capturedCancel = t
             }
         }
-        runCurrent()
-        cancelJob.cancel(CancellationException("user cancelled"))
         advanceUntilIdle()
         assertTrue(capturedCancel is CancellationException)
     }

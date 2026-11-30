@@ -41,6 +41,7 @@ interface PreferencesStore {
     suspend fun setTtsProvider(provider: TtsProviderMode)
     suspend fun setSpeechRate(rate: SpeechRateOption)
     suspend fun setVoiceGatewayUrl(url: String)
+    suspend fun setAiBackendUrl(url: String) {}
     suspend fun setLanguage(language: MobLanguage)
     suspend fun setNotificationsEnabled(enabled: Boolean)
     suspend fun setTextScale(scale: TextScaleOption)
@@ -101,6 +102,7 @@ class UserPreferencesRepository internal constructor(
         val ttsProvider = stringPreferencesKey("${prefix}tts_provider")
         val speechRate = stringPreferencesKey("${prefix}speech_rate")
         val voiceGatewayUrl = stringPreferencesKey("${prefix}voice_gateway_url")
+        val aiBackendUrl = stringPreferencesKey("${prefix}ai_backend_url")
         val language = stringPreferencesKey("${prefix}language")
         val notificationsEnabled = booleanPreferencesKey("${prefix}notifications_enabled")
         val textScale = stringPreferencesKey("${prefix}text_scale")
@@ -126,6 +128,7 @@ class UserPreferencesRepository internal constructor(
             ttsProvider,
             speechRate,
             voiceGatewayUrl,
+            aiBackendUrl,
             language,
             notificationsEnabled,
             textScale,
@@ -229,7 +232,8 @@ class UserPreferencesRepository internal constructor(
                 lastBackupTimestampMs = 0L,
                 lastBackupSizeBytes = 0L,
                 lastBackupStatus = "",
-                hasRecoveryCredential = false
+                hasRecoveryCredential = false,
+                aiBackendUrl = decryptOptionalPref(prefs[guest.aiBackendUrl])
             )
         } else {
             val acct = Keys.accountKeys(activeUid)
@@ -275,7 +279,8 @@ class UserPreferencesRepository internal constructor(
                 lastBackupTimestampMs = prefs[acct.lastBackupTimestampMs] ?: 0L,
                 lastBackupSizeBytes = prefs[acct.lastBackupSizeBytes] ?: 0L,
                 lastBackupStatus = prefs[acct.lastBackupStatus].orEmpty(),
-                hasRecoveryCredential = prefs[acct.hasRecoveryCredential] ?: false
+                hasRecoveryCredential = prefs[acct.hasRecoveryCredential] ?: false,
+                aiBackendUrl = decryptOptionalPref(prefs[acct.aiBackendUrl])
             )
         }
     }.flowOn(cpuDispatcher)
@@ -441,6 +446,15 @@ class UserPreferencesRepository internal constructor(
         editTargetKeys { prefs, keys ->
             if (encrypted == null) prefs.remove(keys.voiceGatewayUrl)
             else prefs[keys.voiceGatewayUrl] = encrypted
+        }
+    }
+
+    override suspend fun setAiBackendUrl(url: String) {
+        val clean = url.trim().take(200)
+        val encrypted = if (clean.isEmpty()) null else withContext(cpuDispatcher) { cryptoManager.encrypt(clean) }
+        editTargetKeys { prefs, keys ->
+            if (encrypted == null) prefs.remove(keys.aiBackendUrl)
+            else prefs[keys.aiBackendUrl] = encrypted
         }
     }
 

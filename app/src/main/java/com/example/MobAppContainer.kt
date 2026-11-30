@@ -14,7 +14,8 @@ import com.example.data.repository.UserPreferencesRepository
 import com.example.data.security.LocalCryptoManager
 import com.example.services.AndroidAudioInputDeviceManager
 import com.example.services.AndroidVoiceSampleManager
-import com.example.services.FirebaseAssistantService
+import com.example.services.AssistantContextSnapshot
+import com.example.services.FastApiAssistantService
 import com.example.services.HybridSpeechService
 import com.example.services.HybridVoiceOutputService
 import com.example.services.VoiceGatewayClient
@@ -23,9 +24,11 @@ import com.example.viewmodel.MobViewModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import java.io.File
+import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -69,6 +72,16 @@ class MobAppContainer private constructor(
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
+            .build()
+    }
+
+    val aiBackendOkHttpClient: OkHttpClient by lazy {
+        sharedOkHttpClient.newBuilder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(75, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .build()
     }
 
@@ -124,7 +137,22 @@ class MobAppContainer private constructor(
             val speechService = HybridSpeechService(appContext, gatewayClient)
             val voiceOutputService = HybridVoiceOutputService(appContext, gatewayClient)
             val voiceSampleManager = AndroidVoiceSampleManager(appContext)
-            val assistantService = FirebaseAssistantService(appContext)
+            val assistantService = FastApiAssistantService(
+                httpClient = aiBackendOkHttpClient,
+                backendUrlProvider = {
+                    val prefs = runCatching { preferencesRepository.preferencesFlow.first() }.getOrNull()
+                    prefs?.aiBackendUrl?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: BuildConfig.MOB_BACKEND_URL.trim()
+                },
+                contextSnapshotProvider = {
+                    val prefs = runCatching { preferencesRepository.preferencesFlow.first() }.getOrNull()
+                    AssistantContextSnapshot(
+                        userName = prefs?.userName?.trim()?.takeIf { it.isNotEmpty() },
+                        timezone = TimeZone.getDefault().id,
+                        locale = prefs?.language?.localeTag
+                    )
+                }
+            )
             val audioInputDeviceManager = AndroidAudioInputDeviceManager(appContext)
 
             return MobViewModel(

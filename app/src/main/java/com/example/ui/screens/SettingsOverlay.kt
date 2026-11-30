@@ -166,6 +166,7 @@ fun SettingsOverlay(
     onSelectSttProvider: (SttProviderMode) -> Unit,
     onSelectTtsProvider: (TtsProviderMode) -> Unit,
     onVoiceGatewayUrlChange: (String) -> Unit,
+    onAiBackendUrlChange: (String) -> Unit = {},
     onSelectLanguage: (MobLanguage) -> Unit,
     onToggleNotifications: (Boolean) -> Unit,
     onSelectTextScale: (TextScaleOption) -> Unit,
@@ -385,6 +386,7 @@ fun SettingsOverlay(
             borderWidth = borderWidth,
             onSelectMode = onSelectMode,
             onSelectLanguage = onSelectLanguage,
+            onAiBackendUrlChange = onAiBackendUrlChange,
             onBack = handleBack
         )
 

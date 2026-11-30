@@ -36,7 +36,7 @@ fun ensureFirebaseInitialized(context: Context): Boolean {
         if (options == null) {
             safeLogW(
                 "Firebase configuration is missing (app/google-services.json / google_app_id not found). " +
-                    "Firebase AI Logic and Google Sign-In will stay disabled until configured."
+                    "Firebase Auth and Voice Gateway App Check will stay disabled until configured."
             )
             return@synchronized false
         }

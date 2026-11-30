@@ -37,7 +37,7 @@ import com.example.services.AssistantService
 import com.example.services.AudioDeviceKind
 import com.example.services.AudioInputDeviceOption
 import com.example.services.AudioInputDeviceSource
-import com.example.services.FirebaseAssistantService
+import com.example.services.FastApiAssistantService
 import com.example.services.GatewayResult
 import com.example.services.SpeechService
 import com.example.services.SpeechState
@@ -288,11 +288,9 @@ class FigmaRedesignUiRobolectricTest {
     }
 
     @Test
-    fun `unconfigured Firebase shows clear Chat configuration message without crashing or raw exception`() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        val realFirebaseAssistant = FirebaseAssistantService(
-            context = context,
-            firebaseAvailabilityChecker = { false }
+    fun `unconfigured FastAPI backend shows clear Chat configuration message without crashing or App Check errors`() {
+        val unconfiguredAssistant = FastApiAssistantService(
+            backendUrlProvider = { "" }
         )
         val unconfiguredVm = MobViewModel(
             conversationRepository = ConversationRepository(
@@ -302,7 +300,7 @@ class FigmaRedesignUiRobolectricTest {
             preferencesRepository = prefsStore,
             speechService = speechService,
             voiceOutputService = voiceOutputService,
-            assistantService = realFirebaseAssistant,
+            assistantService = unconfiguredAssistant,
             authSessionProvider = authProvider,
             voiceCatalogGateway = voiceCatalogGateway,
             audioInputDeviceSource = audioDeviceSource
@@ -321,17 +319,19 @@ class FigmaRedesignUiRobolectricTest {
         composeTestRule.onNodeWithTag("ask_mob_input").performTextInput("Hello MOB")
         composeTestRule.onNodeWithTag("primary_action_button").performClick()
         composeTestRule.waitUntil(timeoutMillis = 5_000L) {
-            composeTestRule.onAllNodesWithText("google-services.json", substring = true)
+            composeTestRule.onAllNodesWithText("Assistant Preferences", substring = true)
                 .fetchSemanticsNodes()
                 .isNotEmpty()
         }
         composeTestRule.waitForIdle()
 
-        // Must never expose raw FirebaseApp initialization stack/message in Chat
+        // Must never expose Firebase App Check or raw initialization stack/message in Chat
+        composeTestRule.onAllNodesWithText("Firebase App Check", substring = true)
+            .assertCountEquals(0)
         composeTestRule.onAllNodesWithText("Default FirebaseApp is not initialized", substring = true)
             .assertCountEquals(0)
         // Must surface clear user-facing configuration guidance
-        composeTestRule.onNodeWithText("google-services.json", substring = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Assistant Preferences", substring = true).assertIsDisplayed()
 
         // Non-Firebase offline commands remain functional when Cloud AI consent is disabled
         composeTestRule.runOnUiThread {

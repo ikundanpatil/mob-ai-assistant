@@ -1,4 +1,5 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.util.Properties
 
 plugins {
   alias(libs.plugins.android.application)
@@ -20,6 +21,25 @@ android {
     versionName = "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+    val mobBackendUrl =
+      run {
+        val envFile = rootProject.file(".env")
+        val fromEnvFile =
+          if (envFile.exists()) {
+            val props = Properties()
+            envFile.inputStream().use { props.load(it) }
+            props.getProperty("MOB_BACKEND_URL")?.trim()?.removeSurrounding("\"")
+          } else {
+            null
+          }
+        (fromEnvFile?.takeIf { it.isNotBlank() }
+          ?: System.getenv("MOB_BACKEND_URL")?.trim()
+          ?: "")
+          .replace("\\", "\\\\")
+          .replace("\"", "\\\"")
+      }
+    buildConfigField("String", "MOB_BACKEND_URL", "\"$mobBackendUrl\"")
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -98,6 +118,7 @@ secrets {
       "FISH_AUDIO_API_KEY",
       "FISH_AUDIO_MODEL",
       "MAX_CLONE_FILE_BYTES",
+      "MOB_BACKEND_URL",
       "OWNERSHIP_STORE_MODE",
       "RATE_LIMIT_MAX_REQUESTS",
       "RATE_LIMIT_WINDOW_MS",
@@ -143,7 +164,6 @@ dependencies {
   implementation(libs.androidx.work.runtime.ktx)
   // implementation(libs.coil.compose)
   // implementation(libs.converter.moshi)
-  implementation(libs.firebase.ai)
   // Uncomment to use Firestore:
   // implementation(libs.firebase.firestore)
 

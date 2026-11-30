@@ -36,14 +36,19 @@ import com.example.model.TextScaleOption
 import com.example.model.TtsProviderMode
 import com.example.model.UserPreferences
 import com.example.model.VoiceProfile
+import com.example.services.AiProviderException
 import com.example.services.AssistantResponse
 import com.example.services.AssistantService
 import com.example.services.AssistantStreamEvent
 import com.example.services.AudioInputDeviceOption
 import com.example.services.AudioInputDeviceSource
+import com.example.services.BackendAuthenticationException
+import com.example.services.BackendNotConfiguredException
+import com.example.services.BackendTimeoutException
+import com.example.services.BackendUnavailableException
+import com.example.services.CloudAiException
 import com.example.services.DefaultPhoneOnlyInputSource
-import com.example.services.FirebaseAssistantService
-import com.example.services.FirebaseNotConfiguredException
+import com.example.services.FastApiAssistantService
 import com.example.services.GatewayResult
 import com.example.services.LocalOfflineAssistant
 import com.example.services.NetworkPrivacyBoundary
@@ -794,6 +799,10 @@ class MobViewModel(
 
     fun setVoiceGatewayUrl(url: String) {
         viewModelScope.launch { preferencesRepository.setVoiceGatewayUrl(url) }
+    }
+
+    fun setAiBackendUrl(url: String) {
+        viewModelScope.launch { preferencesRepository.setAiBackendUrl(url) }
     }
 
     fun setLanguage(language: MobLanguage) {
@@ -1866,8 +1875,8 @@ class MobViewModel(
     }
 
     private fun sanitizeChatErrorMessage(error: Exception): String {
-        if (error is FirebaseNotConfiguredException) {
-            return error.message ?: FirebaseAssistantService.CLOUD_AI_UNCONFIGURED_MESSAGE
+        if (error is CloudAiException && !error.message.isNullOrBlank()) {
+            return error.message!!
         }
         val causes = ArrayList<Throwable>(8)
         val seen = HashSet<Throwable>()
@@ -1892,20 +1901,23 @@ class MobViewModel(
             it is UnknownHostException || it is ConnectException
         }
         return when {
-            raw.contains("FirebaseApp", ignoreCase = true) ||
-                raw.contains("initializeApp", ignoreCase = true) ||
-                raw.contains("google_app_id", ignoreCase = true) ->
-                FirebaseAssistantService.CLOUD_AI_UNCONFIGURED_MESSAGE
-            raw.contains("App Check", ignoreCase = true) ||
-                raw.contains("AppCheck", ignoreCase = true) ||
-                raw.contains("attestation", ignoreCase = true) ->
-                FirebaseAssistantService.CLOUD_AI_APP_CHECK_MESSAGE
-            hasTimeoutCause ->
-                error.message?.takeIf { it.startsWith("MOB ") }
+            causes.any { it is BackendNotConfiguredException } ->
+                error.message ?: FastApiAssistantService.BACKEND_UNCONFIGURED_MESSAGE
+            causes.any { it is BackendAuthenticationException } ->
+                error.message ?: "Cloud AI authentication failed. Please check your account or backend access settings."
+            causes.any { it is BackendTimeoutException } || hasTimeoutCause ->
+                error.message?.takeIf { it.startsWith("MOB ") || it.startsWith("The Cloud AI") }
                     ?: "MOB took too long to respond. Please check your connection and try again."
-            hasNetworkCause ->
-                error.message?.takeIf { it.startsWith("MOB ") }
-                    ?: "MOB couldn’t reach Cloud AI right now. Check your internet connection or turn off Cloud AI in Settings → Account & Privacy to use offline commands."
+            causes.any { it is BackendUnavailableException } || hasNetworkCause ->
+                error.message?.takeIf { it.startsWith("MOB ") || it.startsWith("Cloud AI") }
+                    ?: "MOB couldn’t reach the Cloud AI server right now. Check your internet connection or turn off Cloud AI in Settings → Account & Privacy to use offline commands."
+            causes.any { it is AiProviderException } ->
+                error.message ?: "The Cloud AI provider encountered an error. Please try again."
+            raw.contains("timeout", ignoreCase = true) || raw.contains("timed out", ignoreCase = true) ->
+                "MOB took too long to respond. Please check your connection and try again."
+            raw.contains("Unable to resolve host", ignoreCase = true) ||
+                raw.contains("Failed to connect", ignoreCase = true) ->
+                "MOB couldn’t reach the Cloud AI server right now. Check your internet connection or turn off Cloud AI in Settings → Account & Privacy to use offline commands."
             else ->
                 error.localizedMessage?.takeIf { it.isNotBlank() }
                     ?: "Could not get a response from MOB. Please try again."

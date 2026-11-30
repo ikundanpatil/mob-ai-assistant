@@ -1,9 +1,7 @@
 package com.example.services
 
-import android.content.Context
 import android.util.Log
-import com.example.ai.ensureFirebaseInitialized
-import com.example.ai.isFirebaseInitialized
+import com.example.BuildConfig
 import com.example.backup.PureJsonCodec
 import com.example.model.ChatMessage
 import com.example.model.DeviceAction
@@ -11,23 +9,34 @@ import com.example.model.DeviceActionType
 import com.example.model.InteractionMode
 import com.example.model.MessageSender
 import com.example.model.MobLanguage
-import com.google.firebase.Firebase
-import com.google.firebase.ai.ai
-import com.google.firebase.ai.type.Schema
-import com.google.firebase.ai.type.content
-import com.google.firebase.ai.type.generationConfig
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withTimeout
+import okhttp3.Call
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import java.io.BufferedReader
 import java.io.IOException
+import java.io.InputStreamReader
+import java.io.InterruptedIOException
 import java.net.ConnectException
 import java.net.SocketTimeoutException
+import java.net.URI
 import java.net.UnknownHostException
+import java.util.Locale
+import java.util.TimeZone
+import java.util.concurrent.TimeUnit
 
 data class AssistantResponse(
     val reply: String,
@@ -40,14 +49,57 @@ sealed interface AssistantStreamEvent {
     data class Completed(val response: AssistantResponse) : AssistantStreamEvent
 }
 
-class FirebaseNotConfiguredException(
+data class AssistantContextSnapshot(
+    val userName: String? = null,
+    val timezone: String? = TimeZone.getDefault().id,
+    val locale: String? = null,
+    val deviceCapabilities: List<DeviceActionType> = listOf(
+        DeviceActionType.DIAL_PHONE,
+        DeviceActionType.SET_ALARM,
+        DeviceActionType.CREATE_REMINDER,
+        DeviceActionType.OPEN_MAPS
+    )
+)
+
+sealed class CloudAiException(
     message: String,
     cause: Throwable? = null
 ) : IllegalStateException(message, cause)
 
+class BackendNotConfiguredException(
+    message: String,
+    cause: Throwable? = null
+) : CloudAiException(message, cause)
+
+class BackendUnavailableException(
+    message: String,
+    cause: Throwable? = null
+) : CloudAiException(message, cause)
+
+class BackendAuthenticationException(
+    message: String,
+    cause: Throwable? = null
+) : CloudAiException(message, cause)
+
+class BackendTimeoutException(
+    message: String,
+    cause: Throwable? = null
+) : CloudAiException(message, cause)
+
+class AiProviderException(
+    message: String,
+    cause: Throwable? = null
+) : CloudAiException(message, cause)
+
+sealed interface BackendUrlValidation {
+    data object Empty : BackendUrlValidation
+    data class Valid(val normalizedBaseUrl: String) : BackendUrlValidation
+    data class Invalid(val reason: String) : BackendUrlValidation
+}
+
 /**
  * Service boundary for AI reasoning & command routing,
- * backed by Firebase AI Logic (Gemini 3.8 Flash).
+ * backed by MOB's FastAPI + NVIDIA NIM streaming backend (`POST /v1/ai/chat`).
  */
 interface AssistantService {
     suspend fun warmUp() {}
@@ -71,94 +123,32 @@ interface AssistantService {
     }
 }
 
-class FirebaseAssistantService internal constructor(
-    context: Context? = null,
-    private val firebaseAvailabilityChecker: () -> Boolean = {
-        val appCtx = context?.applicationContext
-        if (appCtx != null) {
-            ensureFirebaseInitialized(appCtx)
-        } else {
-            isFirebaseInitialized()
-        }
-    },
-    private val rawStreamProvider: ((prompt: String, history: List<ChatMessage>) -> Flow<String>)? = null,
-    private val streamTimeoutMs: Long = STREAM_TIMEOUT_MS
+class FastApiAssistantService internal constructor(
+    private val httpClient: OkHttpClient = defaultHttpClient(),
+    private val backendUrlProvider: suspend () -> String = { BuildConfig.MOB_BACKEND_URL },
+    private val contextSnapshotProvider: suspend () -> AssistantContextSnapshot = { AssistantContextSnapshot() },
+    private val authTokenProvider: (suspend () -> String?)? = null,
+    private val allowDebugHttp: Boolean = BuildConfig.DEBUG,
+    private val streamTimeoutMs: Long = STREAM_TIMEOUT_MS,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) : AssistantService {
 
-    constructor(context: Context) : this(
-        context = context.applicationContext,
-        firebaseAvailabilityChecker = { ensureFirebaseInitialized(context.applicationContext) }
+    constructor(
+        httpClient: OkHttpClient,
+        backendUrlProvider: suspend () -> String,
+        contextSnapshotProvider: suspend () -> AssistantContextSnapshot = { AssistantContextSnapshot() }
+    ) : this(
+        httpClient = httpClient,
+        backendUrlProvider = backendUrlProvider,
+        contextSnapshotProvider = contextSnapshotProvider,
+        authTokenProvider = null,
+        allowDebugHttp = BuildConfig.DEBUG,
+        streamTimeoutMs = STREAM_TIMEOUT_MS,
+        ioDispatcher = Dispatchers.IO
     )
 
-    constructor() : this(
-        context = null,
-        firebaseAvailabilityChecker = { isFirebaseInitialized() }
-    )
-
-    private val responseSchema = Schema.obj(
-        properties = mapOf(
-            "reply" to Schema.string(
-                description = "Warm, clear, jargon-free answer for the user. Keep sentences concise and easy to read or hear aloud; use simple numbered steps when guiding through smartphone tasks."
-            ),
-            "mode" to Schema.enumeration(
-                values = listOf("COMMAND", "CONVERSATION"),
-                description = "COMMAND when performing or preparing a direct phone action (calling, setting an alarm/reminder, opening maps); CONVERSATION for Q&A or step-by-step guidance."
-            ),
-            "actionType" to Schema.enumeration(
-                values = listOf("NONE", "DIAL_PHONE", "SET_ALARM", "CREATE_REMINDER", "OPEN_MAPS"),
-                description = "Safe Android device intent type when mode is COMMAND, otherwise NONE."
-            ),
-            "actionLabel" to Schema.string(
-                description = "Short 2-5 word button label such as 'Open Dialer' or 'Set 8:00 PM Alarm'. Empty string when actionType is NONE."
-            ),
-            "actionPayload" to Schema.string(
-                description = "For DIAL_PHONE: digits if provided else contact name; for SET_ALARM: 'HH:mm|Label' in 24h format (e.g. '20:00|Take medicine'); for CREATE_REMINDER: title text; for OPEN_MAPS: destination or search query; empty string if NONE."
-            )
-        )
-    )
-
-    private val model by lazy {
-        Firebase.ai.generativeModel(
-            modelName = "gemini-3.8-flash",
-            generationConfig = generationConfig {
-                responseMimeType = "application/json"
-                responseSchema = this@FirebaseAssistantService.responseSchema
-                temperature = 0.4f
-            },
-            systemInstruction = content {
-                text(
-                    """
-                    You are MOB, a calm, patient, voice-first personal smartphone assistant built especially for older adults, first-time smartphone users, and people who find complicated mobile apps overwhelming.
-
-                    Your guidelines:
-                    1. Always speak clearly, warmly, and respectfully without technical jargon.
-                    2. Keep replies concise so they feel natural when read aloud or displayed in a mobile bubble.
-                    3. When helping with everyday digital tasks (like making a UPI payment, booking a cab, ordering food, or sending a photo), guide the user step by step in plain language and ask one simple clarifying question if needed.
-                    4. When the user gives a direct smartphone command:
-                       - Calling someone (e.g., "Call Rahul", "Dial 9876543210"): set mode=COMMAND, actionType=DIAL_PHONE, actionLabel="Open Dialer", actionPayload=number or contact name. Mention in reply that you can open the phone dialer for them to confirm.
-                       - Medicine / time-based alarm (e.g., "Remind me to take my medicine at 8 PM", "Wake me at 6:30 AM"): set mode=COMMAND, actionType=SET_ALARM, actionLabel="Set Alarm", actionPayload="HH:mm|Label" (24-hour clock).
-                       - General reminder/calendar event without a specific clock alarm: set mode=COMMAND, actionType=CREATE_REMINDER, actionLabel="Save Reminder", actionPayload=reminder title.
-                       - Navigation / places ("Directions to Apollo Hospital", "Find nearby pharmacy"): set mode=COMMAND, actionType=OPEN_MAPS, actionLabel="Open Maps", actionPayload=query.
-                    5. Never pretend to have completed a real-world payment, ride booking, or food order; instead guide them clearly or prepare the safe phone action button.
-                    """.trimIndent()
-                )
-            }
-        )
-    }
-
-    override suspend fun warmUp() = withContext(Dispatchers.IO) {
-        if (!firebaseAvailabilityChecker()) return@withContext
-        runCatching {
-            VoiceGatewayClient.fetchFirebaseAppCheckToken(forceRefresh = false)
-        }.onFailure { error ->
-            safeLogW("App Check warm-up skipped: ${error.javaClass.simpleName}")
-        }
-        runCatching {
-            model
-        }.onFailure { error ->
-            safeLogW("Firebase AI model warm-up skipped: ${error.javaClass.simpleName}")
-        }
-        Unit
+    override suspend fun warmUp() {
+        // No-op: never triggers Firebase App Check or blocks startup with network errors.
     }
 
     override suspend fun sendMessage(
@@ -167,37 +157,14 @@ class FirebaseAssistantService internal constructor(
         preferredMode: InteractionMode,
         language: MobLanguage
     ): AssistantResponse {
-        if (!firebaseAvailabilityChecker()) {
-            safeLogE("Firebase AI Logic unavailable: default FirebaseApp is not initialized (missing app/google-services.json).")
-            throw FirebaseNotConfiguredException(CLOUD_AI_UNCONFIGURED_MESSAGE)
-        }
-
-        val recentHistory = history.takeLast(12).map { msg ->
-            val role = if (msg.sender == MessageSender.USER) "user" else "model"
-            content(role) { text(msg.content) }
-        }
-        val fullPrompt = buildPromptWithHints(userMessage, preferredMode, language)
-
-        return try {
-            val response = withTimeout(streamTimeoutMs) {
-                val chat = model.startChat(history = recentHistory)
-                chat.sendMessage(fullPrompt)
+        var finalResponse: AssistantResponse? = null
+        streamMessage(userMessage, history, preferredMode, language).collect { event ->
+            if (event is AssistantStreamEvent.Completed) {
+                finalResponse = event.response
             }
-            val rawJson = response.text?.trim()
-                ?: throw IllegalStateException("MOB received an empty response. Please try again.")
-
-            parseStructuredResponse(rawJson)
-        } catch (e: TimeoutCancellationException) {
-            safeLogE("Firebase AI request timed out", e)
-            throw IllegalStateException("MOB took too long to respond. Please check your connection and try again.", e)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: FirebaseNotConfiguredException) {
-            throw e
-        } catch (e: Exception) {
-            safeLogE("Firebase AI generation failed", e)
-            throw IllegalStateException(mapUserFacingAiError(e), e)
         }
+        return finalResponse
+            ?: throw AiProviderException("MOB received an empty response. Please try again.")
     }
 
     override fun streamMessage(
@@ -206,179 +173,246 @@ class FirebaseAssistantService internal constructor(
         preferredMode: InteractionMode,
         language: MobLanguage
     ): Flow<AssistantStreamEvent> = flow {
-        if (!firebaseAvailabilityChecker()) {
-            safeLogE("Firebase AI Logic unavailable: default FirebaseApp is not initialized (missing app/google-services.json).")
-            throw FirebaseNotConfiguredException(CLOUD_AI_UNCONFIGURED_MESSAGE)
+        val rawUrl = backendUrlProvider().trim()
+        val baseUrl = when (val validation = validateBackendUrl(rawUrl, allowDebugHttp = allowDebugHttp)) {
+            BackendUrlValidation.Empty -> throw BackendNotConfiguredException(BACKEND_UNCONFIGURED_MESSAGE)
+            is BackendUrlValidation.Invalid -> throw BackendNotConfiguredException(validation.reason)
+            is BackendUrlValidation.Valid -> validation.normalizedBaseUrl
         }
 
-        val fullPrompt = buildPromptWithHints(userMessage, preferredMode, language)
-        val rawBuffer = StringBuilder()
-        var lastEmittedReply = ""
+        val cleanMessage = userMessage.trim()
+        if (cleanMessage.isEmpty()) {
+            throw AiProviderException("Please enter or speak a message first.")
+        }
+
+        val contextSnapshot = runCatching { contextSnapshotProvider() }
+            .getOrDefault(AssistantContextSnapshot())
+        val requestJson = serializeChatRequest(
+            userMessage = cleanMessage,
+            history = history,
+            preferredMode = preferredMode,
+            language = language,
+            contextSnapshot = contextSnapshot
+        )
+
+        val requestBuilder = Request.Builder()
+            .url("$baseUrl/v1/ai/chat")
+            .header("Accept", "text/event-stream")
+            .header("Cache-Control", "no-store")
+            .post(requestJson.toRequestBody(JSON_MEDIA_TYPE))
+
+        val bearerToken = authTokenProvider?.invoke()?.trim()?.takeIf { it.isNotEmpty() }
+        if (bearerToken != null) {
+            requestBuilder.header("Authorization", "Bearer $bearerToken")
+        }
+
+        var activeCall: Call? = null
+        var activeResponse: Response? = null
+        val jobHandle = currentCoroutineContext()[Job]?.invokeOnCompletion {
+            activeCall?.cancel()
+        }
 
         try {
             withTimeout(streamTimeoutMs) {
-                val chunkFlow = if (rawStreamProvider != null) {
-                    rawStreamProvider.invoke(fullPrompt, history.takeLast(12))
-                } else {
-                    val recentHistory = history.takeLast(12).map { msg ->
-                        val role = if (msg.sender == MessageSender.USER) "user" else "model"
-                        content(role) { text(msg.content) }
-                    }
-                    val chat = model.startChat(history = recentHistory)
-                    chat.sendMessageStream(fullPrompt).map { chunk -> chunk.text.orEmpty() }
+                val call = httpClient.newCall(requestBuilder.build())
+                activeCall = call
+
+                val response = try {
+                    call.execute()
+                } catch (e: IOException) {
+                    currentCoroutineContext().ensureActive()
+                    throw mapIoException(e)
+                }
+                activeResponse = response
+
+                if (!response.isSuccessful) {
+                    val errorBody = runCatching { response.body?.string().orEmpty() }.getOrDefault("")
+                    throw mapHttpError(response.code, errorBody)
                 }
 
-                chunkFlow.collect { chunkText ->
-                    if (chunkText.isNotEmpty()) {
-                        rawBuffer.append(chunkText)
-                        val partialReply = StructuredJsonReplyExtractor.extractPartialReply(rawBuffer.toString())
-                        if (!partialReply.isNullOrEmpty() && partialReply != lastEmittedReply) {
-                            lastEmittedReply = partialReply
-                            emit(AssistantStreamEvent.PartialReply(partialReply))
+                val body = response.body
+                    ?: throw AiProviderException("Cloud AI backend returned an empty response stream. Please try again.")
+
+                var eventName = ""
+                val dataLines = mutableListOf<String>()
+                var lastEmittedReply = ""
+                var completedResponse: AssistantResponse? = null
+
+                suspend fun dispatchSseEvent() {
+                    if (dataLines.isEmpty()) {
+                        eventName = ""
+                        return
+                    }
+                    val rawData = dataLines.joinToString("\n").trim()
+                    val currentEvent = eventName.trim().lowercase(Locale.US)
+                    eventName = ""
+                    dataLines.clear()
+                    if (rawData.isEmpty()) return
+
+                    when (currentEvent) {
+                        "delta" -> {
+                            val map = runCatching { PureJsonCodec.parse(rawData) as? Map<*, *> }.getOrNull()
+                            val partial = (map?.get("reply") as? String)?.trimStart().orEmpty()
+                            if (partial.isNotEmpty() && partial != lastEmittedReply) {
+                                lastEmittedReply = partial
+                                emit(AssistantStreamEvent.PartialReply(partial))
+                            }
+                        }
+                        "final" -> {
+                            val parsed = parseBackendResponseJson(rawData)
+                            completedResponse = parsed
+                            emit(AssistantStreamEvent.Completed(parsed))
+                        }
+                        "error" -> {
+                            val map = runCatching { PureJsonCodec.parse(rawData) as? Map<*, *> }.getOrNull()
+                            val code = (map?.get("code") as? String).orEmpty()
+                            val serverMessage = (map?.get("message") as? String).orEmpty()
+                            throw mapSseErrorEvent(code, serverMessage)
+                        }
+                        else -> {
+                            // Unlabeled event carrying a full response object
+                            val parsed = runCatching { parseBackendResponseJson(rawData) }.getOrNull()
+                            if (parsed != null) {
+                                completedResponse = parsed
+                                emit(AssistantStreamEvent.Completed(parsed))
+                            }
                         }
                     }
                 }
-            }
 
-            val rawJson = rawBuffer.toString().trim()
-            if (rawJson.isEmpty()) {
-                throw IllegalStateException("MOB received an empty response. Please try again.")
-            }
+                val reader = BufferedReader(InputStreamReader(body.byteStream(), Charsets.UTF_8))
+                try {
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val line = try {
+                            reader.readLine()
+                        } catch (e: IOException) {
+                            currentCoroutineContext().ensureActive()
+                            throw mapIoException(e)
+                        }
+                        if (line == null) break
 
-            val parsed = parseStructuredResponse(rawJson)
-            emit(AssistantStreamEvent.Completed(parsed))
-        } catch (e: TimeoutCancellationException) {
-            safeLogE("Firebase AI streaming request timed out", e)
-            throw IllegalStateException("MOB took too long to respond. Please check your connection and try again.", e)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: FirebaseNotConfiguredException) {
-            throw e
-        } catch (e: Exception) {
-            safeLogE("Firebase AI streaming failed", e)
-            throw IllegalStateException(mapUserFacingAiError(e), e)
-        }
-    }
+                        when {
+                            line.startsWith(":") -> {
+                                // SSE keepalive/comment line; ignore
+                            }
+                            line.isEmpty() -> {
+                                dispatchSseEvent()
+                                if (completedResponse != null) break
+                            }
+                            line.startsWith("event:") -> {
+                                eventName = line.substringAfter("event:").trim()
+                            }
+                            line.startsWith("data:") -> {
+                                dataLines += line.substringAfter("data:").removePrefix(" ")
+                            }
+                        }
+                    }
+                    if (completedResponse == null && dataLines.isNotEmpty()) {
+                        dispatchSseEvent()
+                    }
+                } finally {
+                    runCatching { reader.close() }
+                }
 
-    private fun buildPromptWithHints(
-        userMessage: String,
-        preferredMode: InteractionMode,
-        language: MobLanguage
-    ): String {
-        val modeHint = when (preferredMode) {
-            InteractionMode.AUTO -> ""
-            InteractionMode.COMMAND -> "\n[User preference: Prefer COMMAND mode and direct Android actions whenever applicable.]"
-            InteractionMode.CONVERSATION -> "\n[User preference: Prefer CONVERSATION mode with clear step-by-step guidance.]"
-        }
-        val languageHint = if (language != MobLanguage.ENGLISH) {
-            "\n[Reply in ${language.label} unless the user explicitly writes in another language.]"
-        } else {
-            ""
-        }
-        return userMessage + modeHint + languageHint
-    }
-
-    internal fun mapUserFacingAiError(error: Throwable): String {
-        val causes = ArrayList<Throwable>(8)
-        val seen = HashSet<Throwable>()
-        var cur: Throwable? = error
-        var depth = 0
-        while (cur != null && depth < 8 && seen.add(cur)) {
-            causes.add(cur)
-            cur = cur.cause
-            depth++
-        }
-
-        val raw = buildString {
-            for (cause in causes) {
-                if (!cause.message.isNullOrBlank()) {
-                    append(cause.message).append(' ')
+                if (completedResponse == null) {
+                    throw AiProviderException("Cloud AI response ended before completion. Please try again.")
                 }
             }
+        } catch (e: TimeoutCancellationException) {
+            safeLogE("FastAPI streaming request timed out", e)
+            throw BackendTimeoutException(
+                "MOB took too long to respond. Please check your connection and try again.",
+                e
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: CloudAiException) {
+            safeLogE("FastAPI Cloud AI request failed: ${e.javaClass.simpleName}")
+            throw e
+        } catch (e: Exception) {
+            safeLogE("FastAPI Cloud AI unexpected failure", e)
+            throw AiProviderException(mapUserFacingAiError(e), e)
+        } finally {
+            jobHandle?.dispose()
+            activeCall?.cancel()
+            runCatching { activeResponse?.close() }
         }
+    }.flowOn(ioDispatcher)
 
-        val hasTimeoutCause = causes.any {
-            it is TimeoutCancellationException || it is SocketTimeoutException
+    internal fun serializeChatRequest(
+        userMessage: String,
+        history: List<ChatMessage>,
+        preferredMode: InteractionMode,
+        language: MobLanguage,
+        contextSnapshot: AssistantContextSnapshot
+    ): String = buildString {
+        val recentHistory = history
+            .filter { it.content.trim().isNotEmpty() }
+            .takeLast(MAX_HISTORY_MESSAGES)
+
+        append('{')
+        append("\"messages\":[")
+        recentHistory.forEach { msg ->
+            val role = if (msg.sender == MessageSender.USER) "user" else "assistant"
+            append("{\"role\":")
+            appendJsonString(role)
+            append(",\"content\":")
+            appendJsonString(msg.content.trim().take(MAX_MESSAGE_CHARS))
+            append("},")
         }
-        val hasNetworkCause = causes.any {
-            it is UnknownHostException || it is ConnectException || it is IOException
+        append("{\"role\":\"user\",\"content\":")
+        appendJsonString(userMessage.trim().take(MAX_MESSAGE_CHARS))
+        append("}],")
+
+        append("\"language\":")
+        appendJsonString(mapBackendLanguage(language))
+        append(',')
+
+        append("\"mode\":")
+        appendJsonString(preferredMode.name)
+        append(',')
+
+        append("\"context\":{")
+        var hasField = false
+        contextSnapshot.userName?.trim()?.takeIf { it.isNotEmpty() }?.let { name ->
+            append("\"user_name\":")
+            appendJsonString(name.take(80))
+            hasField = true
         }
-        val isMissingFirebaseInit =
-            causes.any { it is FirebaseNotConfiguredException } ||
-                raw.contains("FirebaseApp", ignoreCase = true) ||
-                raw.contains("initializeApp", ignoreCase = true) ||
-                raw.contains("google_app_id", ignoreCase = true)
-        val isAppCheckError =
-            raw.contains("App Check", ignoreCase = true) ||
-                raw.contains("AppCheck", ignoreCase = true) ||
-                raw.contains("attestation", ignoreCase = true)
-        val isServiceDisabled =
-            raw.contains("SERVICE_DISABLED", ignoreCase = true) ||
-                raw.contains("has not been used in project", ignoreCase = true) ||
-                raw.contains("Generative Language API", ignoreCase = true) ||
-                raw.contains("Firebase AI Logic API", ignoreCase = true)
-        val isApiKeyError =
-            raw.contains("API_KEY_INVALID", ignoreCase = true) ||
-                raw.contains("API key not valid", ignoreCase = true) ||
-                raw.contains("API key expired", ignoreCase = true) ||
-                raw.contains("API key", ignoreCase = true)
-        val isForbidden =
-            raw.contains("403", ignoreCase = true) ||
-                raw.contains("PERMISSION_DENIED", ignoreCase = true)
-        val isRateLimited =
-            raw.contains("429", ignoreCase = true) ||
-                raw.contains("RESOURCE_EXHAUSTED", ignoreCase = true) ||
-                raw.contains("quota", ignoreCase = true) ||
-                raw.contains("rate limit", ignoreCase = true)
-
-        return when {
-            isMissingFirebaseInit ->
-                CLOUD_AI_UNCONFIGURED_MESSAGE
-
-            isAppCheckError ->
-                CLOUD_AI_APP_CHECK_MESSAGE
-
-            isServiceDisabled ->
-                "Cloud AI service is not enabled for this Firebase project right now. Please try again later, or turn off Cloud AI in Settings → Account & Privacy for offline commands."
-
-            isApiKeyError ->
-                "Cloud AI API access was rejected for this build. Check the Firebase API key configuration, or turn off Cloud AI in Settings → Account & Privacy for offline commands."
-
-            isForbidden ->
-                CLOUD_AI_APP_CHECK_MESSAGE
-
-            isRateLimited ->
-                "MOB is getting too many requests right now. Please wait a moment and try again."
-
-            hasTimeoutCause ||
-                raw.contains("timed out", ignoreCase = true) ||
-                raw.contains("timeout", ignoreCase = true) ->
-                "MOB took too long to respond. Please check your connection and try again."
-
-            hasNetworkCause ||
-                raw.contains("Unable to resolve host", ignoreCase = true) ||
-                raw.contains("Failed to connect", ignoreCase = true) ||
-                raw.contains("network", ignoreCase = true) ||
-                raw.contains("offline", ignoreCase = true) ->
-                "MOB couldn’t reach Cloud AI right now. Check your internet connection or turn off Cloud AI in Settings → Account & Privacy to use offline commands."
-
-            raw.contains("empty response", ignoreCase = true) ||
-                raw.contains("unexpected response format", ignoreCase = true) ||
-                raw.contains("empty message", ignoreCase = true) ->
-                error.message ?: "MOB couldn’t understand that response. Please try again."
-
-            else ->
-                "Cloud AI is temporarily unavailable right now. Please try again, or switch off Cloud AI in Settings → Account & Privacy to use offline commands."
+        contextSnapshot.timezone?.trim()?.takeIf { it.isNotEmpty() }?.let { tz ->
+            if (hasField) append(',')
+            append("\"timezone\":")
+            appendJsonString(tz.take(64))
+            hasField = true
         }
+        val localeTag = contextSnapshot.locale?.trim()?.takeIf { it.isNotEmpty() } ?: language.localeTag
+        if (hasField) append(',')
+        append("\"locale\":")
+        appendJsonString(localeTag.take(32))
+        append(",\"device_capabilities\":[")
+        contextSnapshot.deviceCapabilities.forEachIndexed { idx, cap ->
+            if (idx > 0) append(',')
+            appendJsonString(cap.name)
+        }
+        append("]}")
+        append('}')
     }
 
-    internal fun parseStructuredResponse(rawJson: String): AssistantResponse {
+    internal fun parseBackendResponseJson(rawJson: String): AssistantResponse {
         @Suppress("UNCHECKED_CAST")
         val json = PureJsonCodec.parse(rawJson) as? Map<String, Any?>
-            ?: throw IllegalStateException("MOB returned an unexpected response format.")
+            ?: throw AiProviderException("MOB returned an unexpected response format.")
+        return parseStructuredResponseMap(json)
+    }
+
+    internal fun parseStructuredResponse(rawJson: String): AssistantResponse =
+        parseBackendResponseJson(rawJson)
+
+    internal fun parseStructuredResponseMap(json: Map<String, Any?>): AssistantResponse {
         val reply = (json["reply"] as? String)?.trim().orEmpty()
         if (reply.isEmpty()) {
-            throw IllegalStateException("MOB returned an empty message. Please try again.")
+            throw AiProviderException("MOB returned an empty message. Please try again.")
         }
 
         val modeStr = (json["mode"] as? String) ?: "CONVERSATION"
@@ -388,11 +422,11 @@ class FirebaseAssistantService internal constructor(
             InteractionMode.CONVERSATION
         }
 
-        val actionTypeStr = (json["actionType"] as? String) ?: "NONE"
+        val actionTypeStr = (json["actionType"] as? String)?.trim()?.uppercase(Locale.US) ?: "NONE"
         val actionType = runCatching { DeviceActionType.valueOf(actionTypeStr) }
             .getOrDefault(DeviceActionType.NONE)
         val actionLabel = (json["actionLabel"] as? String)?.trim().orEmpty()
-        val actionPayload = (json["actionPayload"] as? String)?.trim().orEmpty()
+        val actionPayload = convertActionPayloadToString(actionType, json["actionPayload"])
 
         val rawAction = if (actionType != DeviceActionType.NONE && actionLabel.isNotEmpty()) {
             DeviceAction(
@@ -429,11 +463,238 @@ class FirebaseAssistantService internal constructor(
         )
     }
 
-    private fun safeLogW(message: String) {
-        try {
-            Log.w(TAG, message)
-        } catch (_: Throwable) {
+    private fun convertActionPayloadToString(
+        actionType: DeviceActionType,
+        rawPayload: Any?
+    ): String {
+        if (rawPayload is String) return rawPayload.trim()
+        val map = rawPayload as? Map<*, *> ?: return ""
+        return when (actionType) {
+            DeviceActionType.NONE -> ""
+            DeviceActionType.DIAL_PHONE -> {
+                val number = (map["phoneNumber"] as? String)
+                    ?: (map["phone_number"] as? String)
+                    ?: (map["number"] as? String)
+                val contact = (map["contactName"] as? String)
+                    ?: (map["contact_name"] as? String)
+                    ?: (map["name"] as? String)
+                number?.trim()?.takeIf { it.isNotEmpty() } ?: contact?.trim().orEmpty()
+            }
+            DeviceActionType.SET_ALARM -> {
+                val hourNum = (map["hour"] as? Number)?.toInt()
+                val minuteNum = (map["minute"] as? Number)?.toInt()
+                val label = (map["label"] as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: "MOB Reminder"
+                if (hourNum != null && minuteNum != null && hourNum in 0..23 && minuteNum in 0..59) {
+                    String.format(Locale.US, "%02d:%02d|%s", hourNum, minuteNum, label)
+                } else {
+                    val time24 = ((map["time24"] as? String) ?: (map["time"] as? String))?.trim().orEmpty()
+                    if (time24.isNotEmpty()) "$time24|$label" else ""
+                }
+            }
+            DeviceActionType.CREATE_REMINDER -> {
+                (map["title"] as? String)?.trim().orEmpty()
+            }
+            DeviceActionType.OPEN_MAPS -> {
+                ((map["query"] as? String) ?: (map["destination"] as? String))?.trim().orEmpty()
+            }
         }
+    }
+
+    private fun mapBackendLanguage(language: MobLanguage): String = when (language) {
+        MobLanguage.ENGLISH -> "english"
+        MobLanguage.ENGLISH_IN -> "english_in"
+        MobLanguage.HINDI -> "hindi"
+        MobLanguage.MARATHI,
+        MobLanguage.TAMIL -> "english_in"
+    }
+
+    private fun mapIoException(e: IOException): CloudAiException {
+        val causes = collectCauseChain(e)
+        return if (causes.any { it is SocketTimeoutException || it is InterruptedIOException }) {
+            BackendTimeoutException(
+                "MOB took too long to reach the Cloud AI server. Please check your connection and try again.",
+                e
+            )
+        } else {
+            BackendUnavailableException(
+                "MOB couldn’t reach the Cloud AI server right now. Check your internet connection and backend URL, or turn off Cloud AI in Settings → Account & Privacy for offline commands.",
+                e
+            )
+        }
+    }
+
+    private fun mapHttpError(statusCode: Int, responseBody: String): CloudAiException {
+        val detail = extractFastApiErrorDetail(responseBody)
+        val detailCode = detail.first
+        val detailMessage = detail.second
+
+        return when (statusCode) {
+            401, 403 -> BackendAuthenticationException(
+                "Cloud AI authentication failed (HTTP $statusCode). Please check your account or backend access configuration."
+            )
+            408, 504 -> BackendTimeoutException(
+                "The Cloud AI backend timed out while generating a response (HTTP $statusCode). Please try again."
+            )
+            429 -> AiProviderException(
+                "Cloud AI is receiving too many requests right now. Please wait a moment and try again."
+            )
+            503 -> {
+                if (detailCode == "nvidia_not_configured") {
+                    AiProviderException(
+                        "Cloud AI is not configured on the backend server (missing NVIDIA API key). Turn off Cloud AI in Settings → Account & Privacy for offline commands."
+                    )
+                } else {
+                    BackendUnavailableException(
+                        detailMessage.takeIf { it.isNotBlank() && it.length <= 180 }
+                            ?: "Cloud AI backend is temporarily unavailable (HTTP 503). Please try again shortly."
+                    )
+                }
+            }
+            in 300..399 -> BackendUnavailableException(
+                "Cloud AI backend redirected unexpectedly (HTTP $statusCode). Verify your HTTPS backend URL."
+            )
+            in 500..599 -> AiProviderException(
+                detailMessage.takeIf { it.isNotBlank() && it.length <= 180 }
+                    ?: "The Cloud AI provider returned an error (HTTP $statusCode). Please try again."
+            )
+            else -> AiProviderException(
+                detailMessage.takeIf { it.isNotBlank() && it.length <= 180 }
+                    ?: "Cloud AI request could not be completed (HTTP $statusCode). Please try again."
+            )
+        }
+    }
+
+    private fun mapSseErrorEvent(code: String, serverMessage: String): CloudAiException {
+        val cleanCode = code.trim().lowercase(Locale.US)
+        return when {
+            cleanCode == "nvidia_timeout" || cleanCode.contains("timeout") ->
+                BackendTimeoutException(
+                    "Cloud AI took too long to respond. Please try again."
+                )
+            cleanCode == "nvidia_auth_error" || cleanCode.contains("auth") ->
+                AiProviderException(
+                    "Cloud AI provider authentication failed on the backend server. Please check the backend NVIDIA API configuration."
+                )
+            cleanCode == "nvidia_not_configured" ->
+                AiProviderException(
+                    "Cloud AI is not configured on the backend server (missing NVIDIA API key)."
+                )
+            cleanCode == "nvidia_rate_limited" || cleanCode.contains("rate_limit") ->
+                AiProviderException(
+                    "Cloud AI is receiving too many requests right now. Please wait a moment and try again."
+                )
+            else ->
+                AiProviderException(
+                    serverMessage.trim().takeIf { it.isNotEmpty() && it.length <= 180 }
+                        ?: "Cloud AI provider encountered an error. Please try again."
+                )
+        }
+    }
+
+    private fun extractFastApiErrorDetail(body: String): Pair<String, String> {
+        if (body.isBlank()) return "" to ""
+        val root = runCatching { PureJsonCodec.parse(body) as? Map<*, *> }.getOrNull() ?: return "" to ""
+        val detail = root["detail"]
+        return when (detail) {
+            is Map<*, *> -> {
+                val code = (detail["code"] as? String)?.trim().orEmpty()
+                val msg = (detail["message"] as? String)?.trim().orEmpty()
+                code to msg
+            }
+            is String -> "" to detail.trim()
+            else -> {
+                val code = (root["code"] as? String)?.trim().orEmpty()
+                val msg = (root["message"] as? String)?.trim().orEmpty()
+                code to msg
+            }
+        }
+    }
+
+    internal fun mapUserFacingAiError(error: Throwable): String {
+        if (error is CloudAiException && !error.message.isNullOrBlank()) {
+            return error.message!!
+        }
+        val causes = collectCauseChain(error)
+        val raw = buildString {
+            for (cause in causes) {
+                if (!cause.message.isNullOrBlank()) {
+                    append(cause.message).append(' ')
+                }
+            }
+        }
+
+        val hasTimeoutCause = causes.any {
+            it is TimeoutCancellationException || it is SocketTimeoutException || it is InterruptedIOException
+        }
+        val hasNetworkCause = causes.any {
+            it is UnknownHostException || it is ConnectException || it is IOException
+        }
+
+        return when {
+            causes.any { it is BackendNotConfiguredException } ->
+                error.message ?: BACKEND_UNCONFIGURED_MESSAGE
+
+            causes.any { it is BackendAuthenticationException } ->
+                error.message ?: "Cloud AI authentication failed. Please check your account or backend access settings."
+
+            hasTimeoutCause ||
+                raw.contains("timed out", ignoreCase = true) ||
+                raw.contains("timeout", ignoreCase = true) ->
+                "MOB took too long to respond. Please check your connection and try again."
+
+            hasNetworkCause ||
+                raw.contains("Unable to resolve host", ignoreCase = true) ||
+                raw.contains("Failed to connect", ignoreCase = true) ||
+                raw.contains("network", ignoreCase = true) ||
+                raw.contains("offline", ignoreCase = true) ->
+                "MOB couldn’t reach the Cloud AI server right now. Check your internet connection or turn off Cloud AI in Settings → Account & Privacy for offline commands."
+
+            raw.contains("429", ignoreCase = true) ||
+                raw.contains("rate limit", ignoreCase = true) ->
+                "MOB is getting too many requests right now. Please wait a moment and try again."
+
+            raw.contains("empty response", ignoreCase = true) ||
+                raw.contains("unexpected response format", ignoreCase = true) ||
+                raw.contains("empty message", ignoreCase = true) ->
+                error.message ?: "MOB couldn’t understand that response. Please try again."
+
+            else ->
+                "Cloud AI is temporarily unavailable right now. Please try again, or switch off Cloud AI in Settings → Account & Privacy to use offline commands."
+        }
+    }
+
+    private fun collectCauseChain(error: Throwable): List<Throwable> {
+        val causes = ArrayList<Throwable>(8)
+        val seen = HashSet<Throwable>()
+        var cur: Throwable? = error
+        var depth = 0
+        while (cur != null && depth < 8 && seen.add(cur)) {
+            causes.add(cur)
+            cur = cur.cause
+            depth++
+        }
+        return causes
+    }
+
+    private fun StringBuilder.appendJsonString(value: String) {
+        append('"')
+        for (ch in value) {
+            when (ch) {
+                '"' -> append("\\\"")
+                '\\' -> append("\\\\")
+                '\b' -> append("\\b")
+                '\u000C' -> append("\\f")
+                '\n' -> append("\\n")
+                '\r' -> append("\\r")
+                '\t' -> append("\\t")
+                else -> if (ch.code < 0x20) {
+                    append("\\u%04x".format(ch.code))
+                } else {
+                    append(ch)
+                }
+            }
+        }
+        append('"')
     }
 
     private fun safeLogE(message: String, throwable: Throwable? = null) {
@@ -444,12 +705,67 @@ class FirebaseAssistantService internal constructor(
     }
 
     companion object {
-        private const val TAG = "FirebaseAssistantSvc"
-        const val STREAM_TIMEOUT_MS = 60_000L
-        const val CLOUD_AI_UNCONFIGURED_MESSAGE =
-            "Cloud AI is unavailable because Firebase isn’t configured for this build (missing app/google-services.json). Turn off Cloud AI in Settings → Account & Privacy to use offline phone commands."
-        const val CLOUD_AI_APP_CHECK_MESSAGE =
-            "Cloud AI verification (Firebase App Check) is not active for this build. Check your Firebase App Check setup, or turn off Cloud AI in Settings → Account & Privacy for offline commands."
+        private const val TAG = "FastApiAssistantSvc"
+        const val STREAM_TIMEOUT_MS = 75_000L
+        private const val MAX_HISTORY_MESSAGES = 12
+        private const val MAX_MESSAGE_CHARS = 4_000
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+        const val BACKEND_UNCONFIGURED_MESSAGE =
+            "Cloud AI backend URL is not configured yet. Set your MOB FastAPI URL in Settings → Assistant Preferences (or MOB_BACKEND_URL), or turn off Cloud AI in Settings → Account & Privacy for offline commands."
+
+        fun validateBackendUrl(
+            rawUrl: String,
+            allowDebugHttp: Boolean = BuildConfig.DEBUG
+        ): BackendUrlValidation {
+            val trimmed = rawUrl.trim()
+            if (trimmed.isEmpty()) return BackendUrlValidation.Empty
+            if (trimmed.any { it.isWhitespace() || it.isISOControl() }) {
+                return BackendUrlValidation.Invalid(
+                    "Cloud AI backend URL contains invalid whitespace or control characters."
+                )
+            }
+            val uri = runCatching { URI(trimmed) }.getOrNull()
+                ?: return BackendUrlValidation.Invalid("Cloud AI backend URL is malformed.")
+            if (!uri.userInfo.isNullOrEmpty()) {
+                return BackendUrlValidation.Invalid(
+                    "Cloud AI backend URL must not contain embedded credentials."
+                )
+            }
+            val scheme = uri.scheme?.lowercase(Locale.US).orEmpty()
+            val host = uri.host?.lowercase(Locale.US).orEmpty()
+            if (host.isEmpty()) {
+                return BackendUrlValidation.Invalid("Cloud AI backend URL must include a valid host name.")
+            }
+            if (scheme == "https") {
+                return BackendUrlValidation.Valid(trimmed.trimEnd('/'))
+            }
+            if (allowDebugHttp && scheme == "http" && isAllowedLocalDebugHost(host)) {
+                return BackendUrlValidation.Valid(trimmed.trimEnd('/'))
+            }
+            return BackendUrlValidation.Invalid(
+                "Cloud AI backend URL must use HTTPS (received ${scheme.ifEmpty { "no scheme" }})."
+            )
+        }
+
+        private fun isAllowedLocalDebugHost(host: String): Boolean {
+            if (host == "localhost" || host == "127.0.0.1" || host == "10.0.2.2") return true
+            val parts = host.split('.')
+            if (parts.size != 4) return false
+            val octets = parts.map { it.toIntOrNull() ?: return false }
+            if (octets.any { it !in 0..255 }) return false
+            return octets[0] == 10 ||
+                (octets[0] == 192 && octets[1] == 168) ||
+                (octets[0] == 172 && octets[1] in 16..31)
+        }
+
+        private fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(75, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
     }
 }
 
@@ -549,10 +865,6 @@ internal object StructuredJsonReplyExtractor {
         return sb.toString()
     }
 
-    /**
-     * Decodes a JSON escape sequence starting at backslash index [escIdx], returning characters
-     * consumed or null if the escape sequence is incomplete at EOF.
-     */
     private fun appendEscape(s: String, escIdx: Int, out: StringBuilder): Int? {
         if (escIdx + 1 >= s.length) return null
         return when (val next = s[escIdx + 1]) {

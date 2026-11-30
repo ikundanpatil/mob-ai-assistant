@@ -12,7 +12,7 @@ enum class ProcessingDomain(
     LOCAL_PREFERENCES(isLocalOnly = true, providerName = "On-device DataStore"),
     LOCAL_ANDROID_STT(isLocalOnly = true, providerName = "Android SpeechRecognizer"),
     LOCAL_ANDROID_TTS(isLocalOnly = true, providerName = "Android TextToSpeech"),
-    CLOUD_FIREBASE_AI(isLocalOnly = false, providerName = "Firebase AI Logic (Google Cloud)"),
+    CLOUD_AI_BACKEND(isLocalOnly = false, providerName = "MOB Cloud AI Backend (FastAPI / NVIDIA)"),
     CLOUD_VOICE_GATEWAY_STT(isLocalOnly = false, providerName = "ElevenLabs via Voice Gateway"),
     CLOUD_VOICE_GATEWAY_TTS(isLocalOnly = false, providerName = "ElevenLabs / Fish Audio via Voice Gateway"),
     CLOUD_GOOGLE_DRIVE(isLocalOnly = false, providerName = "Google Drive appDataFolder (Encrypted)")
@@ -36,12 +36,12 @@ object NetworkPrivacyBoundary {
     fun evaluateCloudAi(preferences: UserPreferences): OutboundDecision {
         return if (preferences.cloudAiConsent) {
             OutboundDecision.Allow(
-                domain = ProcessingDomain.CLOUD_FIREBASE_AI,
-                dataDescription = "Current prompt and recent thread context sent to Firebase AI Logic."
+                domain = ProcessingDomain.CLOUD_AI_BACKEND,
+                dataDescription = "Current prompt and recent thread context sent to your MOB FastAPI Cloud AI backend."
             )
         } else {
             OutboundDecision.BlockUseLocal(
-                domain = ProcessingDomain.CLOUD_FIREBASE_AI,
+                domain = ProcessingDomain.CLOUD_AI_BACKEND,
                 localAlternative = ProcessingDomain.LOCAL_ROOM,
                 reason = "Cloud AI consent is disabled in Privacy settings."
             )

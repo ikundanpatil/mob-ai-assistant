@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.CloudQueue
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.PlayArrow
@@ -31,6 +32,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
@@ -42,6 +44,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.R
 import com.example.auth.MobAuthState
 import com.example.model.InteractionMode
@@ -49,11 +52,14 @@ import com.example.model.MobLanguage
 import com.example.model.TtsProviderMode
 import com.example.model.UserPreferences
 import com.example.model.VoiceProfile
+import com.example.services.BackendUrlValidation
+import com.example.services.FastApiAssistantService
 import com.example.services.VoiceOutputState
 import com.example.ui.components.BackupInlineStatusCard
 import com.example.ui.components.SettingsOptionRow
 import com.example.ui.components.SettingsSectionCard
 import com.example.ui.components.SettingsSubPageScaffold
+import com.example.ui.components.settingsTextFieldColors
 import com.example.ui.theme.MobAccentLavender
 import com.example.ui.theme.MobBackgroundBlack
 import com.example.ui.theme.MobDivider
@@ -61,6 +67,7 @@ import com.example.ui.theme.MobElevatedSurface
 import com.example.ui.theme.MobError
 import com.example.ui.theme.MobInkOnAccent
 import com.example.ui.theme.MobNavIndicator
+import com.example.ui.theme.MobSuccess
 import com.example.ui.theme.MobSurface
 import com.example.ui.theme.MobTextPrimary
 import com.example.ui.theme.MobTextSecondary
@@ -485,6 +492,7 @@ fun AssistantPreferencesSubPage(
     borderWidth: Dp,
     onSelectMode: (InteractionMode) -> Unit,
     onSelectLanguage: (MobLanguage) -> Unit,
+    onAiBackendUrlChange: (String) -> Unit = {},
     onBack: () -> Unit
 ) {
     SettingsSubPageScaffold(
@@ -531,6 +539,74 @@ fun AssistantPreferencesSubPage(
                     modifier = Modifier.testTag("settings_lang_${lang.name.lowercase()}")
                 )
                 Spacer(modifier = Modifier.height(8.dp))
+            }
+        }
+
+        SettingsSectionCard(
+            title = stringResource(R.string.settings_ai_backend_section),
+            icon = Icons.Outlined.CloudQueue,
+            borderWidth = borderWidth
+        ) {
+            Text(
+                text = stringResource(R.string.settings_ai_backend_url_label),
+                style = MaterialTheme.typography.titleMedium,
+                color = MobTextPrimary
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = stringResource(R.string.settings_ai_backend_url_desc),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MobTextSecondary
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            OutlinedTextField(
+                value = preferences.aiBackendUrl,
+                onValueChange = onAiBackendUrlChange,
+                singleLine = true,
+                placeholder = {
+                    Text(
+                        text = stringResource(R.string.settings_ai_backend_url_placeholder),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MobTextSecondary
+                    )
+                },
+                textStyle = MaterialTheme.typography.bodyMedium.copy(color = MobTextPrimary),
+                shape = RoundedCornerShape(16.dp),
+                colors = settingsTextFieldColors(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings_ai_backend_url_input")
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            val trimmedInput = preferences.aiBackendUrl.trim()
+            val buildDefault = BuildConfig.MOB_BACKEND_URL.trim()
+            when {
+                trimmedInput.isNotEmpty() -> {
+                    val isValid = FastApiAssistantService.validateBackendUrl(trimmedInput) is BackendUrlValidation.Valid
+                    Text(
+                        text = if (isValid) {
+                            stringResource(R.string.settings_ai_backend_url_valid)
+                        } else {
+                            stringResource(R.string.settings_ai_backend_url_invalid)
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (isValid) MobSuccess else MobWarning
+                    )
+                }
+                buildDefault.isNotEmpty() -> {
+                    Text(
+                        text = stringResource(R.string.settings_ai_backend_build_default, buildDefault),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MobSuccess
+                    )
+                }
+                else -> {
+                    Text(
+                        text = stringResource(R.string.settings_ai_backend_not_configured),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MobWarning
+                    )
+                }
             }
         }
     }

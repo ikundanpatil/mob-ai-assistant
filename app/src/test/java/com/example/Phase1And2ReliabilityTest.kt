@@ -30,7 +30,9 @@ import com.example.model.UserPreferences
 import com.example.model.VoiceProfile
 import com.example.services.AssistantResponse
 import com.example.services.AssistantService
-import com.example.services.FirebaseAssistantService
+import com.example.services.BackendAuthenticationException
+import com.example.services.BackendNotConfiguredException
+import com.example.services.FastApiAssistantService
 import com.example.services.SpeechService
 import com.example.services.SpeechState
 import com.example.services.VoiceOutputService
@@ -257,46 +259,39 @@ class Phase1And2ReliabilityTest {
     }
 
     @Test
-    fun `mapUserFacingAiError inspects deep cause chain and classifies network timeout quota and API key errors accurately`() = runTest(testDispatcher) {
-        val svc = FirebaseAssistantService()
+    fun `mapUserFacingAiError inspects deep cause chain and classifies network timeout auth and unconfigured errors accurately`() = runTest(testDispatcher) {
+        val svc = FastApiAssistantService()
 
-        // Wrapped UnknownHostException inside SDK RuntimeException
-        val wrappedDns = RuntimeException("Gemini request failed", IOException("Transport error", UnknownHostException("firebasevertexai.googleapis.com")))
+        // Wrapped UnknownHostException
+        val wrappedDns = RuntimeException("FastAPI request failed", IOException("Transport error", UnknownHostException("mob-backend.example.com")))
         val dnsMsg = svc.mapUserFacingAiError(wrappedDns)
         assertTrue(dnsMsg.contains("internet connection", ignoreCase = true))
+        assertFalse(dnsMsg.contains("App Check", ignoreCase = true))
 
         // Wrapped ConnectException
         val wrappedConnect = IllegalStateException("Call failed", ConnectException("Failed to connect"))
         assertTrue(svc.mapUserFacingAiError(wrappedConnect).contains("internet connection", ignoreCase = true))
 
         // Wrapped SocketTimeoutException (must classify as timeout, not generic IOException)
-        val wrappedTimeout = RuntimeException("SDK timeout", IOException("Socket closed", SocketTimeoutException("Read timed out")))
+        val wrappedTimeout = RuntimeException("Stream timeout", IOException("Socket closed", SocketTimeoutException("Read timed out")))
         assertTrue(svc.mapUserFacingAiError(wrappedTimeout).contains("took too long", ignoreCase = true))
 
-        // Restricted / invalid API key must NOT falsely blame missing app/google-services.json
-        val apiKeyErr = RuntimeException("HTTP 403", IllegalStateException("API key not valid. Please pass a valid API key."))
-        val apiKeyMsg = svc.mapUserFacingAiError(apiKeyErr)
-        assertNotEquals(FirebaseAssistantService.CLOUD_AI_UNCONFIGURED_MESSAGE, apiKeyMsg)
-        assertFalse(apiKeyMsg.contains("google-services.json"))
-        assertTrue(apiKeyMsg.contains("API key", ignoreCase = true))
-
-        // Service disabled must distinguish from App Check failure
-        val disabledErr = RuntimeException("HTTP 403 PERMISSION_DENIED: Firebase AI Logic API has not been used in project")
-        val disabledMsg = svc.mapUserFacingAiError(disabledErr)
-        assertNotEquals(FirebaseAssistantService.CLOUD_AI_APP_CHECK_MESSAGE, disabledMsg)
-        assertTrue(disabledMsg.contains("not enabled", ignoreCase = true))
+        // Authentication failure
+        val authErr = BackendAuthenticationException("Cloud AI authentication failed (HTTP 401).")
+        assertTrue(svc.mapUserFacingAiError(authErr).contains("authentication", ignoreCase = true))
 
         // Rate limit 429
-        val quotaErr = RuntimeException("HTTP 429 RESOURCE_EXHAUSTED: Quota exceeded")
+        val quotaErr = RuntimeException("HTTP 429 rate limit exceeded")
         assertTrue(svc.mapUserFacingAiError(quotaErr).contains("too many requests", ignoreCase = true))
 
-        // App Check 403 attestation
-        val appCheckErr = RuntimeException("Firebase App Check token is invalid (403 App attestation failed)")
-        assertEquals(FirebaseAssistantService.CLOUD_AI_APP_CHECK_MESSAGE, svc.mapUserFacingAiError(appCheckErr))
-
-        // Unconfigured warmUp exits safely without throwing
-        val unconfiguredSvc = FirebaseAssistantService(firebaseAvailabilityChecker = { false })
+        // Missing backend URL throws BackendNotConfiguredException cleanly without touching Firebase
+        val unconfiguredSvc = FastApiAssistantService(backendUrlProvider = { "" })
         unconfiguredSvc.warmUp()
+        val unconfiguredErr = runCatching {
+            unconfiguredSvc.sendMessage("Hi", emptyList(), InteractionMode.AUTO)
+        }.exceptionOrNull()
+        assertTrue(unconfiguredErr is BackendNotConfiguredException)
+        assertFalse(unconfiguredErr?.message.orEmpty().contains("App Check", ignoreCase = true))
     }
 
     @Test

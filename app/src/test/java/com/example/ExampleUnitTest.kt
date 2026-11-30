@@ -11,7 +11,7 @@ import com.example.data.local.MessageEntity
 import com.example.data.repository.ConversationRepository
 import com.example.data.repository.PreferencesStore
 import com.example.data.security.LocalCryptoManager
-import com.example.services.FirebaseAssistantService
+import com.example.services.FastApiAssistantService
 import com.example.model.ChatMessage
 import com.example.model.DeviceAction
 import com.example.model.DeviceActionType
@@ -641,14 +641,14 @@ class ExampleUnitTest {
 
     @Test
     fun `assistantService downgrades malformed or mixed dial payload to clarification question`() {
-        val svc = FirebaseAssistantService()
+        val svc = FastApiAssistantService()
         val mixedJson = """
             {
               "reply": "Calling Rahul 101 now.",
               "mode": "COMMAND",
               "actionType": "DIAL_PHONE",
               "actionLabel": "Open Dialer",
-              "actionPayload": "Rahul 101"
+              "actionPayload": {"contactName": "Rahul 101"}
             }
         """.trimIndent()
         val parsed = svc.parseStructuredResponse(mixedJson)
