@@ -4,6 +4,7 @@ from app.core.config import Settings
 from app.main import create_app
 from app.schemas.chat import (
     AssistantContext,
+    ChatRequest,
     DeviceActionType,
     InteractionMode,
     MobLanguage,
@@ -261,4 +262,62 @@ def test_chunked_oversized_request_without_content_length_returns_413() -> None:
     )
     assert response.status_code == 413
     assert response.json()["error"]["code"] == "payload_too_large"
+
+
+def test_all_six_canonical_languages_and_aliases_normalize() -> None:
+    expected = {
+        "english": MobLanguage.ENGLISH,
+        "en": MobLanguage.ENGLISH,
+        "en-US": MobLanguage.ENGLISH,
+        "english_in": MobLanguage.ENGLISH_IN,
+        "en-IN": MobLanguage.ENGLISH_IN,
+        "hindi": MobLanguage.HINDI,
+        "hi": MobLanguage.HINDI,
+        "hi-IN": MobLanguage.HINDI,
+        "hinglish": MobLanguage.HINGLISH,
+        "hi-Latn": MobLanguage.HINGLISH,
+        "marathi": MobLanguage.MARATHI,
+        "mr": MobLanguage.MARATHI,
+        "mr-IN": MobLanguage.MARATHI,
+        "mr_in": MobLanguage.MARATHI,
+        "tamil": MobLanguage.TAMIL,
+        "ta": MobLanguage.TAMIL,
+        "ta-IN": MobLanguage.TAMIL,
+        "ta_in": MobLanguage.TAMIL,
+    }
+    for raw, canonical in expected.items():
+        assert MobLanguage.normalize(raw) == canonical
+
+
+def test_system_prompt_supports_marathi_and_tamil() -> None:
+    mr_prompt = build_system_prompt(
+        language=MobLanguage.MARATHI,
+        mode=InteractionMode.CONVERSATION,
+        context=None,
+    )
+    ta_prompt = build_system_prompt(
+        language=MobLanguage.TAMIL,
+        mode=InteractionMode.VOICE,
+        context=None,
+    )
+
+    assert "तुम्ही" in mr_prompt
+    assert "मराठीत" in mr_prompt
+    assert "நீங்கள்" in ta_prompt
+    assert "தமிழில்" in ta_prompt
+
+
+def test_chat_request_accepts_marathi_and_tamil() -> None:
+    for lang_input, expected in (
+        ("marathi", MobLanguage.MARATHI),
+        ("mr-in", MobLanguage.MARATHI),
+        ("tamil", MobLanguage.TAMIL),
+        ("ta-in", MobLanguage.TAMIL),
+    ):
+        req = ChatRequest(
+            messages=[{"role": "user", "content": "Hello MOB"}],
+            language=lang_input,
+            mode="CONVERSATION",
+        )
+        assert req.language == expected
 

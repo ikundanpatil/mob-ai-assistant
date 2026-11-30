@@ -35,7 +35,7 @@ docker run --rm -p 8080:8080 \
 ## Endpoints
 
 - `GET /health` — Service health, version, active model identifier, and boolean `nvidiaConfigured` flag.
-- `POST /v1/ai/chat` — Validates conversation messages, language (`english`, `english_in`, `hindi`, `hinglish`), mode (`VOICE`, `AUTO`, `COMMAND`, `CONVERSATION`), and optional context; streams SSE events (`event: delta`, `event: final`, or `event: error`) plus `: keepalive` heartbeats while waiting on upstream reasoning.
+- `POST /v1/ai/chat` — Validates conversation messages, language (`english`, `english_in`, `hindi`, `hinglish`, `marathi`, `tamil`), mode (`VOICE`, `AUTO`, `COMMAND`, `CONVERSATION`), and optional context; streams SSE events (`event: delta`, `event: final`, or `event: error`) plus `: keepalive` heartbeats while waiting on upstream reasoning.
 
 ## Tests
 

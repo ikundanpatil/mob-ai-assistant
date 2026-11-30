@@ -65,6 +65,14 @@ def build_system_prompt(
             "Respond in natural, respectful Hinglish (everyday Hindi + English written in Roman script, using 'aap'). "
             "Keep sentences short, friendly, and easy for elderly Indian users to understand and listen to."
         ),
+        MobLanguage.MARATHI: (
+            "सोप्या, आदरयुक्त आणि सहज मराठीत (देवनागरी लिपीत) उत्तर द्या. "
+            "नेहमी 'तुम्ही' वापरून बोला, कठीण तांत्रिक शब्द टाळा आणि लहान, स्पष्ट वाक्ये वापरा."
+        ),
+        MobLanguage.TAMIL: (
+            "எளிய, மரியாதையான மற்றும் இயல்பான தமிழில் (தமிழ் எழுத்துகளில்) பதிலளிக்கவும். "
+            "எப்போதும் 'நீங்கள்' என்று மரியாதையுடன் அழைக்கவும், கடினமான தொழில்நுட்பச் சொற்களைத் தவிர்த்து சிறிய, தெளிவான வாக்கியங்களைப் பயன்படுத்தவும்."
+        ),
     }[language]
 
     mode_guidance = {

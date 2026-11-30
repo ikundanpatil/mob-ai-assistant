@@ -24,6 +24,8 @@ class MobLanguage(str, Enum):
     ENGLISH_IN = "english_in"
     HINDI = "hindi"
     HINGLISH = "hinglish"
+    MARATHI = "marathi"
+    TAMIL = "tamil"
 
     @classmethod
     def normalize(cls, raw: object) -> "MobLanguage":
@@ -45,10 +47,16 @@ class MobLanguage(str, Enum):
             "hi-in": cls.HINDI,
             "hinglish": cls.HINGLISH,
             "hi-latn": cls.HINGLISH,
+            "marathi": cls.MARATHI,
+            "mr": cls.MARATHI,
+            "mr-in": cls.MARATHI,
+            "tamil": cls.TAMIL,
+            "ta": cls.TAMIL,
+            "ta-in": cls.TAMIL,
         }
         if key not in mapping:
             raise ValueError(
-                f"Unsupported language '{raw}'. Supported values: english, english_in, hindi, hinglish."
+                f"Unsupported language '{raw}'. Supported values: english, english_in, hindi, hinglish, marathi, tamil."
             )
         return mapping[key]
 
