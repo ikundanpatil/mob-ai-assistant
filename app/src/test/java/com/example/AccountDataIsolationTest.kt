@@ -144,6 +144,7 @@ class AccountDataIsolationTest {
         val migratedDb = Room.databaseBuilder(context, MobDatabase::class.java, dbName)
             .addMigrations(*MobDatabase.ALL_MIGRATIONS)
             .allowMainThreadQueries()
+            .setJournalMode(androidx.room.RoomDatabase.JournalMode.TRUNCATE)
             .build()
         try {
             val dao = migratedDb.conversationDao()
